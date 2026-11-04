@@ -17,7 +17,7 @@ pub fn run(device: Option<&str>, seconds: f64) -> Result<(), crossfeed_audio::Er
     drop(out);
 
     let mut pts = Vec::new();
-    let mut leads = Vec::new();
+    let mut leads: Vec<f64> = Vec::new();
     let mut frames = 0i64;
     while let Ok((t, now, n)) = rx.pop() {
         pts.push((frames, t as f64));
@@ -29,18 +29,20 @@ pub fn run(device: Option<&str>, seconds: f64) -> Result<(), crossfeed_audio::Er
     }
     let skip = pts.len() / 10; // ignore start-up
     let pts = &pts[skip..];
+    let mut leads = leads.split_off(skip);
     let line = fit(pts, 0, 1e9 / rate as f64).unwrap();
     let res: Vec<f64> = pts.iter().map(|&(x, y)| y - line.eval_i(x)).collect();
     let rms = (res.iter().map(|r| r * r).sum::<f64>() / res.len() as f64).sqrt();
     let max = res.iter().fold(0.0f64, |m, r| m.max(r.abs()));
     let ppm = (line.slope / (1e9 / rate as f64) - 1.0) * 1e6;
     leads.sort_by(f64::total_cmp);
+    let rms_ok = rms < 500e3;
     let periods: Vec<i64> = pts.windows(2).map(|w| w[1].0 - w[0].0).collect();
     println!("callbacks        {} (period {}–{} frames)", pts.len(), periods.iter().min().unwrap(), periods.iter().max().unwrap());
     println!("lead over now()  {:.2} ms median ({:.2}–{:.2})", leads[leads.len() / 2], leads[0], leads[leads.len() - 1]);
     println!("timestamp jitter {:.1} µs rms, {:.1} µs max (vs. linear fit)", rms / 1e3, max / 1e3);
     println!("device rate      {:+.1} ppm vs nominal (relative to this machine's clock)", ppm);
-    let ok = leads[0] > 0.0 && leads[leads.len() - 1] < 500.0 && max < 2e6;
+    let ok = leads[0] > 0.0 && leads[leads.len() - 1] < 500.0 && max < 2e6 && rms_ok;
     println!("verdict          {}", if ok { "OK — timestamps share now_ns()'s timeline" } else { "SUSPECT — see numbers above" });
     Ok(())
 }
