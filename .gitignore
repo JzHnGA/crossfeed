@@ -1,0 +1,37 @@
+# Rust
+/target/
+**/target/
+
+# Node / frontend
+node_modules/
+app/dist/
+app/.svelte-kit/
+*.log
+
+# Tauri generated
+app/src-tauri/gen/
+app/src-tauri/target/
+
+# Xcode / Apple
+xcuserdata/
+*.xcuserstate
+DerivedData/
+*.p12
+*.mobileprovision
+*.cer
+*.provisionprofile
+
+# Windows signing
+*.pfx
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

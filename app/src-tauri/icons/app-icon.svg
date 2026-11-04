@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="224" fill="#171717"/>
+  <!-- yellow pillar: the sender -->
+  <rect x="184" y="184" width="248" height="656" fill="#FFCB00"/>
+  <!-- feeds to three receivers -->
+  <g stroke="#DEDEDE" stroke-width="22" fill="none" stroke-linecap="square">
+    <path d="M432 512 L600 300 L780 300"/>
+    <path d="M432 512 L780 512"/>
+    <path d="M432 512 L600 724 L780 724"/>
+  </g>
+  <circle cx="432" cy="512" r="58" fill="#171717" stroke="#171717" stroke-width="0"/>
+  <circle cx="432" cy="512" r="40" fill="#FFFFFF"/>
+  <g fill="#FFFFFF">
+    <circle cx="800" cy="300" r="40"/>
+    <circle cx="800" cy="512" r="40"/>
+    <circle cx="800" cy="724" r="40"/>
+  </g>
+  <!-- tick marks on the pillar: the shared timeline -->
+  <g fill="#141414">
+    <rect x="224" y="240" width="64" height="12"/>
+    <rect x="224" y="300" width="36" height="12"/>
+    <rect x="224" y="360" width="36" height="12"/>
+    <rect x="224" y="420" width="64" height="12"/>
+  </g>
+</svg>

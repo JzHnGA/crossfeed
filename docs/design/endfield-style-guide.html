@@ -1,0 +1,856 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>终末地 UI 风格指南</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700;900&display=swap">
+<style>
+/* Layout: 左侧固定目录轨 + 右侧单栏文档；每个维度一个区块，区块头用 "//" 面包屑与编号——10 个维度本身就是用户给定的顺序 */
+:root {
+  --bg: #e9e9e6;            /* 纸灰 */
+  --surface: #f6f6f3;
+  --surface-2: #dcdcd8;
+  --fg: #1a1a1a;
+  --fg-2: #55554f;
+  --fg-3: #8a8a84;
+  --line: #c4c4be;
+  --accent: #ffcb00;        /* 系统黄（采样） */
+  --accent-ink: #141414;    /* 黄底上的字 */
+  --obs: #55554f;
+  --inf: #a07c00;
+  --sug: #0b7fbf;
+  --sys: #2f6b5a;           /* 现代国风体系标记：黛绿，低饱和 */
+  --refc: #8a5a2b;          /* 参考图标记：赭棕 */
+  --code-bg: #171717;
+  --code-fg: #dedede;
+  --font-cjk: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-latin: "Barlow Semi Condensed", "Noto Sans SC", "PingFang SC", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121212; --surface: #1c1c1c; --surface-2: #262626;
+    --fg: #e4e4e0; --fg-2: #a8a8a2; --fg-3: #74746e; --line: #333330;
+    --accent: #ffcb00; --accent-ink: #141414;
+    --obs: #a8a8a2; --inf: #ffd84a; --sug: #4fbffb;
+    --sys: #7fb7a3; --refc: #d2a06a;
+    --code-bg: #0c0c0c; --code-fg: #dedede;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121212; --surface: #1c1c1c; --surface-2: #262626;
+  --fg: #e4e4e0; --fg-2: #a8a8a2; --fg-3: #74746e; --line: #333330;
+  --accent: #ffcb00; --accent-ink: #141414;
+  --obs: #a8a8a2; --inf: #ffd84a; --sug: #4fbffb;
+  --sys: #7fb7a3; --refc: #d2a06a;
+  --code-bg: #0c0c0c; --code-fg: #dedede;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--font-cjk); font-size: 15px; line-height: 1.75;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.shell { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 48px; padding-block: 40px 96px; }
+@media (max-width: 860px) { .shell { grid-template-columns: minmax(0,1fr); gap: 24px; } nav.toc { display: none; } }
+
+nav.toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 24px); align-self: start; font-family: var(--font-latin); font-size: 14px; }
+nav.toc .k { font-size: 11px; letter-spacing: .14em; color: var(--fg-3); text-transform: uppercase; margin-bottom: 10px; }
+nav.toc ol { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--line); }
+nav.toc a { display: flex; gap: 10px; padding: 3px 0 3px 12px; color: var(--fg-2); text-decoration: none; font-family: var(--font-cjk); font-size: 13px; }
+nav.toc a span { font-family: var(--font-latin); color: var(--fg-3); min-width: 1.6em; font-variant-numeric: tabular-nums; }
+nav.toc a:hover, nav.toc a:focus-visible { color: var(--fg); box-shadow: inset 3px 0 0 var(--accent); outline: none; }
+
+main { min-width: 0; }
+header.top { border-bottom: 1px solid var(--line); padding-bottom: 28px; margin-bottom: 8px; }
+.crumb { font-family: var(--font-latin); font-size: 13px; letter-spacing: .12em; color: var(--fg-3); text-transform: uppercase; }
+h1 { font-size: clamp(30px, 5vw, 46px); line-height: 1.15; margin: 10px 0 14px; font-weight: 900; letter-spacing: .02em; text-wrap: balance; }
+h1 .band { display: inline-block; background: var(--accent); color: var(--accent-ink); padding: 0 .25em; }
+.lede { color: var(--fg-2); max-width: 64ch; margin: 0; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 18px; font-family: var(--font-latin); font-size: 13px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+
+section { padding-top: 48px; scroll-margin-top: 24px; }
+.sh { display: flex; align-items: baseline; gap: 14px; border-bottom: 2px solid var(--fg); padding-bottom: 8px; margin-bottom: 20px; }
+.sh .no { font-family: var(--font-latin); font-weight: 700; font-size: 32px; line-height: 1; color: transparent; -webkit-text-stroke: 1.2px var(--fg); font-variant-numeric: tabular-nums; }
+.sh h2 { margin: 0; font-size: 22px; font-weight: 700; }
+.sh h2::before { content: "//"; color: var(--fg-3); font-family: var(--font-latin); margin-right: 6px; font-weight: 500; }
+h3 { font-size: 16px; margin: 28px 0 8px; font-weight: 700; }
+p, li { max-width: 72ch; }
+ul.rules { padding-left: 0; list-style: none; margin: 0; display: grid; gap: 8px; }
+ul.rules li { padding-left: 16px; position: relative; }
+ul.rules li::before { content: ""; position: absolute; left: 0; top: .78em; width: 7px; height: 2px; background: var(--fg-3); }
+
+.tag { display: inline-block; font-size: 11px; font-weight: 700; line-height: 1; padding: 3px 5px 2px; margin-right: 6px; vertical-align: 1px; border: 1px solid currentColor; letter-spacing: .04em; }
+.tag.o { color: var(--obs); }
+.tag.i { color: var(--inf); }
+.tag.s { color: var(--sug); }
+.tag.g { color: var(--sys); }
+.ref { font-family: var(--font-latin); font-size: 12.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.summary { background: var(--surface); border-left: 4px solid var(--accent); padding: 20px 22px; margin-top: 28px; }
+.summary h2 { font-size: 15px; margin: 0 0 8px; letter-spacing: .06em; }
+.summary p { margin: 0; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 13px; color: var(--fg-2); margin-top: 16px; }
+
+.tbl { overflow-x: auto; margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; min-width: 560px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 700; font-size: 12.5px; color: var(--fg-2); border-bottom: 1.5px solid var(--fg); white-space: nowrap; }
+td.num, td code { font-variant-numeric: tabular-nums; }
+code { font-family: var(--font-mono); font-size: .88em; }
+
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 14px 0 6px; }
+.sw { background: var(--surface); border: 1px solid var(--line); min-width: 0; }
+.sw .chip { height: 54px; border-bottom: 1px solid var(--line); }
+.sw .t { padding: 7px 9px 9px; font-size: 12.5px; line-height: 1.45; }
+.sw .t b { display: block; font-size: 13px; }
+.sw .t code { color: var(--fg-2); }
+.sw .t .ref { display: block; white-space: normal; }
+.note { font-size: 13px; color: var(--fg-3); }
+
+.ratio { display: flex; height: 22px; border: 1px solid var(--line); margin: 10px 0 4px; }
+.ratio div { height: 100%; }
+.ratio-l { display: flex; justify-content: space-between; font-size: 12px; color: var(--fg-3); font-family: var(--font-latin); }
+
+.donts { counter-reset: d; list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.donts li { counter-increment: d; background: var(--surface); padding: 12px 14px 12px 46px; position: relative; font-size: 14px; border: 1px solid var(--line); }
+.donts li::before { content: counter(d, decimal-leading-zero); position: absolute; left: 12px; top: 11px; font-family: var(--font-latin); font-weight: 700; color: #C33E33; }
+
+.code-wrap { position: relative; margin-top: 14px; }
+pre.tokens { background: var(--code-bg); color: var(--code-fg); padding: 18px 20px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; margin: 0; border-top: 3px solid var(--accent); }
+pre.tokens .c { color: #8a8a84; }
+button.copy { position: absolute; top: 12px; right: 12px; font-family: var(--font-cjk); font-size: 12px; background: #2f2f2f; color: #dedede; border: 1px solid #4a4a4a; border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+button.copy:hover { background: #3a3a3a; }
+button.copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.evid td:first-child { white-space: nowrap; font-family: var(--font-latin); font-variant-numeric: tabular-nums; }
+.w-hi { color: var(--fg); font-weight: 700; }
+.w-lo { color: var(--fg-3); }
+.summary p + p { margin-top: 10px; }
+.rel { font-weight: 700; white-space: nowrap; }
+.rel.ok { color: var(--fg); }
+.rel.part { color: var(--fg-2); }
+.rel.gap { color: var(--fg-3); }
+.rel.conf { background: var(--accent); color: var(--accent-ink); padding: 0 .4em; }
+.gf-t td:first-child { white-space: nowrap; font-weight: 700; }
+.ratio-pair { display: grid; gap: 4px; margin: 14px 0 4px; }
+.ratio-pair .rl { font-family: var(--font-latin); font-size: 12.5px; color: var(--fg-3); letter-spacing: .04em; }
+.ratio-pair .ratio { margin: 0 0 10px; }
+pre.tokens.prompt { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 380px; overflow: auto; font-family: var(--font-cjk); font-size: 13.5px; line-height: 1.8; }
+.sev { display: inline-block; font-weight: 700; font-size: 12.5px; line-height: 1; padding: 4px 8px; letter-spacing: .04em; border: 1px solid var(--fg-3); }
+.sev.y { background: #FFCB00; border-color: #FFCB00; color: #141414; }
+.sev.r { background: #C33E33; border-color: #C33E33; color: #fff; }
+.tag.r { color: var(--refc); }
+.cmp td:first-child { white-space: nowrap; font-weight: 700; }
+.ab { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 12px 0; }
+.ab > div { background: var(--surface); border: 1px solid var(--line); padding: 14px 16px; }
+.ab h4 { margin: 0 0 6px; font-size: 14px; }
+.ab ul { margin: 0; padding-left: 18px; }
+.ab li { max-width: none; font-size: 14px; }
+.keep h4 { border-left: 4px solid var(--sys); padding-left: 8px; }
+.flex h4 { border-left: 4px solid var(--accent); padding-left: 8px; }
+.avoid h4 { border-left: 4px solid #C33E33; padding-left: 8px; }
+.foot { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 13px; color: var(--fg-3); }
+</style>
+
+<div class="shell">
+<nav class="toc" aria-label="目录">
+  <div class="k">// Contents</div>
+  <ol>
+    <li><a href="#summary"><span>00</span>一页纸摘要</a></li>
+    <li><a href="#evidence"><span>—</span>样本与可信度</a></li>
+    <li><a href="#tone"><span>01</span>整体调性</a></li>
+    <li><a href="#color"><span>02</span>色彩系统</a></li>
+    <li><a href="#type"><span>03</span>字体与排版</a></li>
+    <li><a href="#shape"><span>04</span>形状语法</a></li>
+    <li><a href="#layout"><span>05</span>布局与密度</a></li>
+    <li><a href="#icon"><span>06</span>图标风格</a></li>
+    <li><a href="#state"><span>07</span>组件状态</a></li>
+    <li><a href="#motion"><span>08</span>动效与反馈</a></li>
+    <li><a href="#world"><span>09</span>世界观绑定</a></li>
+    <li><a href="#donts"><span>10</span>设计禁忌</a></li>
+    <li><a href="#guofeng"><span>G</span>现代国风体系</a></li>
+    <li><a href="#poster"><span>H</span>宣传画参考</a></li>
+    <li><a href="#tokens"><span>T</span>Design Tokens</a></li>
+    <li><a href="#gaps"><span>?</span>需要补充</a></li>
+  </ol>
+</nav>
+
+<main>
+<header class="top">
+  <div class="crumb">// Style Guide · Arknights: Endfield UI Study + 现代国风体系</div>
+  <h1>终末地 UI <span class="band">风格指南</span></h1>
+  <p class="lede">从花瓣画板「UI—终末地（明日方舟）」的 90 张采集中提炼的设计语言，交给开发者直接落地。只提炼规则，不复制任何图形资产。G 节收录了你提供的“现代国风”设计体系，并与截图提炼的规则逐条对照；H 节收录两张宣传画参考图的版式分析。</p>
+  <div class="meta"><span>样本 90 张 · 有效终末地界面 27 张</span><span>测试版本 2023 技术测试 / 2025 再次测试</span><span>色值：像素采样 + 目测</span></div>
+  <div class="legend">
+    <span><span class="tag o">观察</span>截图里直接看到的事实</span>
+    <span><span class="tag i">推断</span>多张截图归纳的规律</span>
+    <span><span class="tag s">建议</span>迁移到你的应用时的适配</span>
+    <span><span class="tag g">体系</span>你提供的现代国风规则，不是从截图提炼的</span>
+    <span><span class="tag r">参考</span>从两张宣传画参考图提炼的形式规则（H 节）</span>
+  </div>
+</header>
+
+<div class="summary" id="summary">
+  <h2>设计语言一页纸摘要</h2>
+  <p>终末地的界面像一台<b>正在运转的工业管理终端</b>：大面积中性灰与近黑承载内容，系统黄只出现在“现在该做什么”的位置（结算横带、确认按钮、选中轨道、传送）。功能色各有分工：黄绿表示增益与进度，天蓝表示职业与数量，紫和橙表示稀有度，红表示危险。版式偏离中心：角色、设施拓扑或大号数字做焦点，信息贴边停靠在左栏、底栏和右侧说明栏。形状按含义分工：胶囊用于操作，方块用于设施和物品，圆形用于技能和角色，直角硬边用于面板。“//” 面包屑、英文小标签、计时、UID、版本号构成第二层技术信息。装饰以细线、等高线、半调网点、故障切片为主，对比度始终低于内容。</p>
+  <p>现代国风体系（G 节）叠在这些观察之上。色彩占比与终末地样本吻合；构图、留白、光晕、动效等 6 处与样本有出入，G 节逐项列出了本页的处理，其中高密度页的留白是否放宽，需要你确认。警示色由你指定：黄 = 警告，红 = 超限，数字变色配套动效，见 G 节。H 节分析了两张宣传画参考图，只提炼“单主形体 + 双墨一纸 + 色块锚点 + 反白标题带 + 轨迹节点”这类版式与笔触，不借用任何政治符号，识别色保持系统黄。</p>
+</div>
+
+<!-- Evidence -->
+<section id="evidence">
+  <div class="sh"><span class="no">—</span><h2>样本与可信度</h2></div>
+  <p><span class="tag o">观察</span>这个画板虽名为“终末地”，但大部分是《明日方舟》本体的活动界面。规则只从真正的终末地界面中提炼；风格相近的「矢量突破」只作佐证，其余排除。</p>
+  <div class="tbl"><table class="evid">
+    <thead><tr><th>编号</th><th>内容</th><th>来源判断</th><th>权重</th></tr></thead>
+    <tbody>
+      <tr><td>011–018</td><td>培养舱、源石电路修复、挑战成功结算、潜能、制造舱、总控中枢、标题页、天赋/精英化（4K）</td><td>终末地 2025 再次测试（画面角标“再次测试版本”）</td><td class="w-hi">主证据</td></tr>
+      <tr><td>064–072, 080, 083–090</td><td>编队、角色详情、制造、仓库/背包、区域地图、探索 HUD、设施摆放</td><td>终末地 2023 技术测试（角标“开发中版本”）</td><td class="w-hi">主证据</td></tr>
+      <tr><td>079</td><td>环形主菜单 + 等高线地图</td><td>终末地早期概念画面</td><td>低（与后续版本差异大）</td></tr>
+      <tr><td>001–009, 019–023, 032–042, 056</td><td>「矢量突破」关卡、结算、补给配置</td><td>明日方舟本体活动，黑黄工业风与终末地同源</td><td>佐证，不单独成规则</td></tr>
+      <tr><td>010, 024–031, 043–055, 057–061, 073–078</td><td>界园志异、促融共竞、六周年、灰蕈秘境等</td><td>明日方舟本体其他活动</td><td class="w-lo">排除</td></tr>
+      <tr><td>062, 063, 081, 082</td><td>其他游戏界面、插画</td><td>与终末地无关或无法确认</td><td class="w-lo">排除</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">两个测试版本相隔约两年，个别细节（如黄色偏柠檬还是偏琥珀）有差异，下文会分别标出。截图均为测试版本，不代表正式版。</p>
+</section>
+
+<!-- 01 -->
+<section id="tone">
+  <div class="sh"><span class="no">01</span><h2>整体调性</h2></div>
+  <p><b>一句话：</b>冷静、克制、正在运转的工业管理终端，只在需要行动的地方亮起一道黄。</p>
+  <p><b>关键词：</b>工业终端 · 冷灰中性 · 秩序与流程 · 克制的信号色 · 开拓前线</p>
+  <ul class="rules">
+    <li><span class="tag o">观察</span>设施界面（011、015、016）几乎全由近黑与中灰构成，彩色只出现在等级、增益 chip、计时条和设施主题光晕上。<span class="ref">011 015 016</span></li>
+    <li><span class="tag o">观察</span>资源以生产链形式呈现：管线把物品槽连接到产出口（011 的树形管线、015 的折线导管、016 的点线拓扑）。<span class="ref">011 015 016</span></li>
+    <li><span class="tag o">观察</span>每个设施页右下角都有渐变光晕，颜色随设施变：培养舱是黄绿，制造舱是黄。<span class="ref">011 015</span></li>
+    <li><span class="tag i">推断</span>“管理终端”的身份感主要来自三点：一是把生产、心情、效能写成带单位的数值（“生产载荷 150/150”“心情消耗/小时 7%”）；二是“//”路径式标题；三是常驻的 UID 与版本角标。</li>
+    <li><span class="tag i">推断</span>情绪是“冷”的：大量灰阶、少圆润、少插画装饰；角色立绘和 3D 场景提供人情味，UI 本身保持中性。</li>
+  </ul>
+</section>
+
+<!-- 02 -->
+<section id="color">
+  <div class="sh"><span class="no">02</span><h2>色彩系统</h2></div>
+  <p class="note">下面的十六进制值来自对原图小区域取中位数或高饱和像素的采样，压缩、光晕和半透明叠加都会影响结果。请视为<b>目测近似值，需用取色工具校准</b>。</p>
+
+  <h3>底色与面板</h3>
+  <div class="swatches">
+    <div class="sw"><div class="chip" style="background:#100F10"></div><div class="t"><b>近黑底</b><code>#100F10</code><span class="ref">013 结算背景</span></div></div>
+    <div class="sw"><div class="chip" style="background:#171717"></div><div class="t"><b>设施页底</b><code>#171717</code><span class="ref">011</span></div></div>
+    <div class="sw"><div class="chip" style="background:#1F1F1F"></div><div class="t"><b>数据面板</b><code>#1F1F1F</code><span class="ref">013</span></div></div>
+    <div class="sw"><div class="chip" style="background:#2F2F2F"></div><div class="t"><b>内容舞台面板</b><code>#2F2F2F</code><span class="ref">011</span></div></div>
+    <div class="sw"><div class="chip" style="background:#484847"></div><div class="t"><b>说明侧栏</b><code>#484847</code><span class="ref">018 右栏</span></div></div>
+    <div class="sw"><div class="chip" style="background:#1E2935"></div><div class="t"><b>深蓝夜（总控）</b><code>#1E2935</code><span class="ref">016</span></div></div>
+    <div class="sw"><div class="chip" style="background:#848489"></div><div class="t"><b>中灰场景底</b><code>#848489</code><span class="ref">064</span></div></div>
+    <div class="sw"><div class="chip" style="background:#AEABB4"></div><div class="t"><b>浅灰（带冷紫偏）</b><code>#AEABB4</code><span class="ref">087 编队</span></div></div>
+    <div class="sw"><div class="chip" style="background:#E5E1E2"></div><div class="t"><b>浅色胶囊按钮</b><code>#E5E1E2</code><span class="ref">087</span></div></div>
+    <div class="sw"><div class="chip" style="background:#F0F0F0"></div><div class="t"><b>纸白（标题页）</b><code>#F0F0F0</code><span class="ref">017</span></div></div>
+  </div>
+
+  <h3>文字</h3>
+  <div class="swatches">
+    <div class="sw"><div class="chip" style="background:#FFFFFF"></div><div class="t"><b>标题白</b><code>#FFFFFF</code><span class="ref">018 右栏标题</span></div></div>
+    <div class="sw"><div class="chip" style="background:#DEDEDE"></div><div class="t"><b>正文浅灰</b><code>#DEDEDE</code><span class="ref">011 深底正文</span></div></div>
+    <div class="sw"><div class="chip" style="background:#8A8A84"></div><div class="t"><b>次级/禁用字</b><code>≈#8A8A84</code><span class="ref">目测，013 小标签</span></div></div>
+    <div class="sw"><div class="chip" style="background:#1A1A1A"></div><div class="t"><b>浅底正文</b><code>≈#1A1A1A</code><span class="ref">目测，017 087</span></div></div>
+  </div>
+
+  <h3>强调色与状态色</h3>
+  <div class="swatches">
+    <div class="sw"><div class="chip" style="background:#FFCB00"></div><div class="t"><b>系统黄（琥珀）</b><code>#FFCB00</code><span class="ref">013 横带 / 确认</span></div></div>
+    <div class="sw"><div class="chip" style="background:#F2E300"></div><div class="t"><b>系统黄（柠檬，2023）</b><code>#F2E300</code><span class="ref">069 传送</span></div></div>
+    <div class="sw"><div class="chip" style="background:#E4FD01"></div><div class="t"><b>荧光黄绿·等级条</b><code>#E4FD01</code><span class="ref">018</span></div></div>
+    <div class="sw"><div class="chip" style="background:#AAD545"></div><div class="t"><b>计时/培养绿</b><code>#AAD545</code><span class="ref">011</span></div></div>
+    <div class="sw"><div class="chip" style="background:#96B34C"></div><div class="t"><b>增益 chip 绿</b><code>#96B34C</code><span class="ref">011 “+8%”</span></div></div>
+    <div class="sw"><div class="chip" style="background:#4FBFFB"></div><div class="t"><b>天蓝·设施/增益</b><code>#4FBFFB</code><span class="ref">016</span></div></div>
+    <div class="sw"><div class="chip" style="background:#16B2FD"></div><div class="t"><b>天蓝·职业条</b><code>#16B2FD</code><span class="ref">013</span></div></div>
+    <div class="sw"><div class="chip" style="background:#9451F8"></div><div class="t"><b>紫·稀有度</b><code>#9451F8</code><span class="ref">013</span></div></div>
+    <div class="sw"><div class="chip" style="background:#C43DF8"></div><div class="t"><b>品红紫·等级数字</b><code>#C43DF8</code><span class="ref">016 011</span></div></div>
+    <div class="sw"><div class="chip" style="background:#FF7000"></div><div class="t"><b>橙·稀有度高段</b><code>#FF7000</code><span class="ref">013</span></div></div>
+    <div class="sw"><div class="chip" style="background:#C33E33"></div><div class="t"><b>危险红 / 超限红</b><code>#C33E33</code><span class="ref">用户指定；013 难度处的红归并到这一个</span></div></div>
+    <div class="sw"><div class="chip" style="background:#792826"></div><div class="t"><b>破坏模式暗红</b><code>#792826</code><span class="ref">090 拆除模式</span></div></div>
+  </div>
+
+  <h3>使用场景</h3>
+  <ul class="rules">
+    <li><span class="tag o">观察</span><b>系统黄</b>：结算页横贯全屏的标题带、右下“确认”主按钮、天赋页当前可解锁列、地图“传送”、编队中队长的地面光圈、2023 角色页“工业能力”斜向带。<span class="ref">013 018 069 087 083</span></li>
+    <li><span class="tag o">观察</span><b>黄绿/荧光</b>：等级经验条、计时标签、增益“+N%”chip、选中的技能节点、培养舱主题光晕。<span class="ref">011 018</span></li>
+    <li><span class="tag o">观察</span><b>天蓝</b>：角色卡顶部职业细条、总控中枢设施图标、心情增益 chip。<span class="ref">013 016</span></li>
+    <li><span class="tag o">观察</span><b>紫/品红</b>：设施等级数字下的短色块、稀有度底条。<b>橙</b>：最高段稀有度底条。<span class="ref">011 013 016</span></li>
+    <li><span class="tag o">观察</span><b>红</b>：难度数字、拆除模式标签。<span class="ref">013 090</span></li>
+    <li><span class="tag i">推断</span>状态色体系：成功/增益 = 黄绿，危险 = 红，禁用 = 降低明度的灰并叠加锁或 ⊘ 图标；警告态截图未体现。</li>
+    <li><span class="tag g">体系</span>警示色已由你指定：<b>黄 = 警告，红 = 超限（Critical）</b>，详见 G 节“警示色分级”。截图里的橙色只用于稀有度，不再充当警告色。</li>
+    <li><span class="tag i">推断</span>同一界面只让一种主题色“铺开”（光晕、斜带、整列），其余强调色都缩成小 chip 或细条。</li>
+  </ul>
+
+  <h3>面积比例</h3>
+  <p><span class="tag i">推断</span>以设施页和结算页为样本，粗估如下：</p>
+  <div class="ratio" role="img" aria-label="面积比例：中性灰与黑约 85%，系统黄约 7%，其他功能色约 5%，白色文字约 3%">
+    <div style="width:85%;background:linear-gradient(90deg,#171717,#2F2F2F 60%,#848489)"></div>
+    <div style="width:7%;background:#FFCB00"></div>
+    <div style="width:5%;background:linear-gradient(90deg,#AAD545,#4FBFFB,#9451F8,#C33E33)"></div>
+    <div style="width:3%;background:#FFFFFF"></div>
+  </div>
+  <div class="ratio-l"><span>中性灰/黑 ≈85%</span><span>黄 ≈7% · 功能色 ≈5% · 白字 ≈3%</span></div>
+  <p class="note">例外：设施主题光晕（015 右下）在视觉上占比可达 20–25%，但它是低饱和渐变氛围层，不算实色面积。</p>
+</section>
+
+<!-- 03 -->
+<section id="type">
+  <div class="sh"><span class="no">03</span><h2>字体与排版</h2></div>
+  <ul class="rules">
+    <li><span class="tag o">观察</span>中文：标准无衬线黑体，正文常规到中等字重；结算标题“挑战成功”为粗体，约为正文的 2.5 倍。<span class="ref">013</span></li>
+    <li><span class="tag o">观察</span>西文与数字：几何感无衬线，略偏窄，用于“RANK MAX”“MAX RANK 3”“LEVEL”“CAPTAIN”等标签。<span class="ref">018 083 087</span></li>
+    <li><span class="tag o">观察</span>页面标题统一写成“//培养舱”“//制造舱”“//总控中枢”“// 干员”“//编队”，前置“//”和设施图标。<span class="ref">011 015 016 083 087 069</span></li>
+    <li><span class="tag o">观察</span>分数式数字：大号分子配小号斜杠分母，如“20/40”“1/4”“2/2”“47/100”；计时统一为 <code>00:32:29</code> 等宽格式。<span class="ref">011 018 069</span></li>
+    <li><span class="tag o">观察</span>超大号空心或斜体数字用作序号：编队“01”、地面站位“01 02 03 04”。<span class="ref">087 064</span></li>
+    <li><span class="tag o">观察</span>小节标题（如“已进驻干员”“进驻加成”）下方常跟一行几乎不可读的英文微标签，作纹理层。<span class="ref">011 015 016</span></li>
+    <li><span class="tag o">观察</span>技能等级层级用希腊字母 β、γ 标注，设施实例用罗马数字 I、II 区分。<span class="ref">018 016</span></li>
+    <li><span class="tag i">推断</span>字号层级大致五级：超大序号/等级数字（约正文 3–5 倍）› 结算/页面标题 › 区块标题 › 正文/数值 › 英文微标签（约正文 0.5–0.6 倍）。</li>
+    <li><span class="tag i">推断</span>中英混排时中文为主信息，英文多为装饰性副标或单位，两者很少同字号并列。</li>
+    <li><span class="tag s">建议</span>中文用思源黑体 / Noto Sans SC，西文数字用一款半窄几何无衬线（如 Barlow Semi Condensed），所有数值列开启 <code>tabular-nums</code>。截图无法识别具体字体名。</li>
+  </ul>
+</section>
+
+<!-- 04 -->
+<section id="shape">
+  <div class="sh"><span class="no">04</span><h2>形状语法</h2></div>
+  <div class="tbl"><table>
+    <thead><tr><th>形状</th><th>用在哪里</th><th>证据</th></tr></thead>
+    <tbody>
+      <tr><td>直角 / 极小圆角矩形</td><td>主面板、数据块、物品槽、角色卡</td><td class="ref">011 013 068</td></tr>
+      <tr><td>胶囊（全圆角）</td><td>流程按钮（培养中、制造中、快捷编队、已出勤、传送）、工具按钮（调整方案、运转报告）、筛选（全部）</td><td class="ref">011 015 016 069 087</td></tr>
+      <tr><td>正圆</td><td>关闭按钮、技能/天赋节点、角色头像、数量步进按钮、角色脚下站位圈</td><td class="ref">015 018 087 083</td></tr>
+      <tr><td>实心方块图标底</td><td>设施图标（黄、蓝、绿底）</td><td class="ref">016</td></tr>
+      <tr><td>斜向宽带</td><td>2023 角色页“工业能力”黄带，末端带半调网点渐隐</td><td class="ref">083</td></tr>
+      <tr><td>L 形角标</td><td>建造摆放时设备四角的黄色角括号</td><td class="ref">090</td></tr>
+      <tr><td>“///” 斜线纹</td><td>等级块上的斜线标记、满载 chip 的斜纹底、结算横带左端</td><td class="ref">011 015 013</td></tr>
+    </tbody>
+  </table></div>
+  <ul class="rules">
+    <li><span class="tag o">观察</span>边框普遍 1–2px，浅灰或白色描边；面板之间多靠明度差分层，少用描边。<span class="ref">011 015</span></li>
+    <li><span class="tag o">观察</span>分隔多为细线加大量负空间；结算页用一条全宽黄色横带切分标题区与数据区。<span class="ref">013</span></li>
+    <li><span class="tag o">观察</span>明显的切角主要出现在「矢量突破」佐证样本里，终末地主证据中的面板以直角为主。<span class="ref">对比 002 vs 011</span></li>
+    <li><span class="tag i">推断</span>形状按含义分工：<b>胶囊 = 可点击的动作</b>，<b>圆 = 角色/技能/仪表</b>，<b>方 = 物品/设施/容器</b>。三类形状同屏出现，靠对比建立语义。</li>
+    <li><span class="tag s">建议</span>装饰几何（斜线纹、角标）每屏不超过两处，只放在等级、建造、结算这类需要强调的节点上。</li>
+  </ul>
+</section>
+
+<!-- 05 -->
+<section id="layout">
+  <div class="sh"><span class="no">05</span><h2>布局与信息密度</h2></div>
+  <ul class="rules">
+    <li><span class="tag o">观察</span>设施页统一骨架：左上“图标 + //标题”，右上圆形关闭；左侧约 30% 宽信息栏（等级、进驻干员、加成），右侧约 70% 圆角大面板作内容舞台；底部居中状态文字配全宽细进度线；右下角是版本免责声明和 UID。<span class="ref">011 015</span></li>
+    <li><span class="tag o">观察</span>角色类页面：3D 角色是偏离中心的焦点，信息停靠在一侧（技能/天赋在右，菜单在左），地面等高线和轨道圆是背景层。<span class="ref">083 087 064</span></li>
+    <li><span class="tag o">观察</span>结算页：大标题在左上，下方横带，数据区分成“阵容（宽）+ 难度/胜利（窄）+ 积分（窄）”三块不等宽区域，主按钮在右下。<span class="ref">013</span></li>
+    <li><span class="tag o">观察</span>探索 HUD：顶部居中资源计数（“428/500 瓦格”），右上图标簇，左上返回胶囊，底部居中 1–8 号快捷栏，右下是模式切换胶囊。<span class="ref">090 085</span></li>
+    <li><span class="tag o">观察</span>叠加在 3D 世界上的面板（仓库/背包）使用半透明浅灰加背景模糊，两窗并列。<span class="ref">068</span></li>
+    <li><span class="tag i">推断</span>层级靠三层平面建立：前景操作（按钮、chip）› 内容（面板、物品、角色）› 技术背景（网格、等高线、模糊场景）。</li>
+    <li><span class="tag i">推断</span>密度两极：设施/仓库页高密度、规整网格；角色/标题页低密度、大留白。同一产品按任务切换密度。</li>
+    <li><span class="tag s">建议</span>栅格用 12 列，侧栏 4 列，内容 8 列；屏幕外边距约为屏宽的 3%（截图中约 40–60px @1400 宽）。截图里没有可读出的精确栅格值。</li>
+  </ul>
+</section>
+
+<!-- 06 -->
+<section id="icon">
+  <div class="sh"><span class="no">06</span><h2>图标风格</h2></div>
+  <ul class="rules">
+    <li><span class="tag o">观察</span>功能图标以单色实心剪影为主，少描边，几何化、硬边。<span class="ref">016 018 090</span></li>
+    <li><span class="tag o">观察</span>设施图标放在实心方块底上（图标反白或反黑），尺寸约等于标题字高的 1.5–2 倍。<span class="ref">016</span></li>
+    <li><span class="tag o">观察</span>技能图标放在圆形底上：深底配白图标，选中时整圆变黄绿；锁定时叠加锁形，并整体降为中灰。<span class="ref">018</span></li>
+    <li><span class="tag o">观察</span>物品图标是有体积感的渲染图，放在方形槽里，槽底部用一条稀有度色细条标示品质，数量白字压在右下或底部。<span class="ref">068 013</span></li>
+    <li><span class="tag o">观察</span>行内图标（如“矿物培养效能”前的小图标）与文字等高，左对齐，间距约半个字宽。<span class="ref">011</span></li>
+    <li><span class="tag i">推断</span>功能图标是扁平单色，物品/角色是写实渲染。两种体系不混用：功能图标从不做成写实，物品从不做成线框。</li>
+    <li><span class="tag s">建议</span>原创一套 2px 级硬边单色图标，按 16 / 24 / 40 三档尺寸使用，统一放进方块、圆或无底三种容器。</li>
+  </ul>
+</section>
+
+<!-- 07 -->
+<section id="state">
+  <div class="sh"><span class="no">07</span><h2>组件状态</h2></div>
+  <div class="tbl"><table>
+    <thead><tr><th>组件</th><th>常态</th><th>选中 / 激活</th><th>禁用 / 锁定</th><th>悬停 / 按下</th></tr></thead>
+    <tbody>
+      <tr><td>侧边菜单项 <span class="ref">083</span></td><td>图标 + 白字，透明底</td><td>深色底块 + 左侧黄色竖条</td><td>灰字（“潜能”）</td><td>截图未体现</td></tr>
+      <tr><td>胶囊按钮 <span class="ref">011 087</span></td><td>浅灰实底或白描边</td><td>进行中：描边胶囊 + 状态文字（培养中）</td><td>降低对比 + 勾选图标（已出勤）</td><td>截图未体现</td></tr>
+      <tr><td>主行动按钮 <span class="ref">013 069</span></td><td>系统黄实底，黑字，左侧黑方块图标</td><td>—</td><td>截图未体现</td><td>截图未体现</td></tr>
+      <tr><td>技能节点 <span class="ref">018</span></td><td>深色圆 + 白图标，右上橙色小点表示可升级</td><td>黄绿实心圆</td><td>中灰圆 + 锁</td><td>截图未体现</td></tr>
+      <tr><td>物品/设施槽 <span class="ref">011</span></td><td>白卡 + 绿色计时条</td><td>—</td><td>深灰槽 + ⊘ + “舱室等级3解锁”</td><td>截图未体现</td></tr>
+      <tr><td>标签/筛选 <span class="ref">068</span></td><td>图标行，无底</td><td>深色胶囊包住“全部”</td><td>截图未体现</td><td>截图未体现</td></tr>
+      <tr><td>数量步进 <span class="ref">015</span></td><td>白色圆按钮 −/+/首/尾</td><td>—</td><td>达到上限时 + 和 尾 变浅灰</td><td>截图未体现</td></tr>
+      <tr><td>进度条 <span class="ref">011 018</span></td><td>深灰轨道 + 白/黄绿填充</td><td>—</td><td>—</td><td>—</td></tr>
+      <tr><td>浮层面板 <span class="ref">068 069</span></td><td>半透明浅灰/深灰 + 背景模糊，右上 ✕</td><td>—</td><td>—</td><td>—</td></tr>
+    </tbody>
+  </table></div>
+  <ul class="rules">
+    <li><span class="tag i">推断</span>选中态靠“填充 + 边条”或“整块明暗反转”表达，不用外发光。</li>
+    <li><span class="tag i">推断</span>锁定态统一套路：降明度 + 锁或 ⊘ + 一句写明解锁条件的文案，不只是变灰。</li>
+    <li><span class="tag s">建议</span>悬停：底色提亮一级并显示 1px 浅色描边。按下：整体缩放到 98%，并显示 2px 系统黄描边，不做大面积变色（现代国风体系规则七）。键盘焦点：2px 系统黄外描边。这些是适配建议，截图里没有。</li>
+  </ul>
+</section>
+
+<!-- 08 -->
+<section id="motion">
+  <div class="sh"><span class="no">08</span><h2>动效与反馈（仅限截图可推断）</h2></div>
+  <ul class="rules">
+    <li><span class="tag o">观察</span>标题页黄带两端有水平错位切片和像素条。<span class="ref">017</span><br><span class="tag i">推断</span>入场/转场可能用短促的故障切片。</li>
+    <li><span class="tag o">观察</span>结算与浮层出现时背景被重度模糊。<span class="ref">013 068</span><br><span class="tag i">推断</span>弹层转场是“背景失焦 + 面板浮现”。</li>
+    <li><span class="tag o">观察</span>设施页底部有“▸▸▸ 制造中”加一条细进度线。<span class="ref">015</span><br><span class="tag i">推断</span>运转状态是持续的线性进度或流动动画。</li>
+    <li><span class="tag o">观察</span>管线和点线把节点连起来。<span class="ref">011 016</span><br><span class="tag i">推断</span>可能有沿线流动的数据/物料动画。</li>
+    <li><span class="tag o">观察</span>交互圈：设施摆放时的荧光绿圆形范围线、角色站位圈。<span class="ref">090 087</span></li>
+    <li>点击反馈、悬停微动效、缓动曲线：截图未体现。</li>
+    <li><span class="tag s">建议</span>时长控制在 200–400ms：微交互 200ms，面板 280ms，页面转场 400ms；以展开、聚焦、扫描为主，缓动用 ease-out，不用弹跳。已按现代国风体系规则七调整，原建议为 120 / 240 / 400ms。</li>
+  </ul>
+</section>
+
+<!-- 09 -->
+<section id="world">
+  <div class="sh"><span class="no">09</span><h2>世界观绑定</h2></div>
+  <ul class="rules">
+    <li><span class="tag o">观察</span>设施命名用工业/航天词汇：培养舱、制造舱、总控中枢、协议核心、供电桩、源石电路、转译录入单元。<span class="ref">011 015 016 069 090 012</span></li>
+    <li><span class="tag o">观察</span>管理用语：已进驻干员、进驻加成、生产效能/百分比、心情消耗/小时、生产载荷、运转报告、满载、待进驻。<span class="ref">011 015 016</span></li>
+    <li><span class="tag o">观察</span>常驻系统信息：右下 UID、版本免责声明；标题页右上构建号字符串；地图顶部有带方位标 N 的刻度尺。<span class="ref">011 017 069</span></li>
+    <li><span class="tag o">观察</span>编号体系：小队“01 第一小队”、地面站位 01–04、设施 I/II、天赋 β/γ、精英化“1/4”。<span class="ref">087 016 018</span></li>
+    <li><span class="tag o">观察</span>能源单位以文字写出：“428/500 瓦格”。<span class="ref">090</span></li>
+    <li><span class="tag i">推断</span>界面把玩家定位成“管理员”：一切资源都可度量、可配置、可监控，情绪化文案极少。</li>
+    <li><span class="tag s">建议</span>为你的应用建立一套真实的命名与编号规则（模块名、单位、版本、实例序号），每个编号都要有实际含义，不要只为“看起来像终端”而堆砌。</li>
+  </ul>
+</section>
+
+<!-- 10 -->
+<section id="donts">
+  <div class="sh"><span class="no">10</span><h2>设计禁忌</h2></div>
+  <ol class="donts">
+    <li>不要给每个组件都加黄色描边；黄只给“现在要做的那一件事”。</li>
+    <li>不要整屏铺黄底；黄色面积超过约 10% 就会失去“信号”作用（结算横带这种一次性强调除外）。</li>
+    <li>不要用霓虹外发光表示选中；用填充、边条或明暗反转。</li>
+    <li>不要满屏六边形、电路板纹理或伪全息玻璃卡片。</li>
+    <li>不要生成无意义的英文或伪数据、伪编号；技术标签必须指向真实的信息。</li>
+    <li>不要把红色当装饰色；红只用于超限、危险、破坏、难度。</li>
+    <li>不要所有元素都用同一种圆角；胶囊、正圆、直角各有语义。</li>
+    <li>不要把版面做成等大卡片平铺的网格；用清晰的轴线组织，焦点放在轴线或黄金分割点上，信息贴边停靠。</li>
+    <li>不要让背景纹理（等高线、网格、网点）的对比度超过正文。</li>
+    <li>不要混用写实与线框两套图标体系；功能图标扁平，物品渲染写实。</li>
+    <li>不要只靠变灰表示锁定；必须同时给出锁定图标和解锁条件。</li>
+    <li>不要直接使用官方 Logo、角色立绘、截图或专有字体。</li>
+    <li><span class="tag r">参考</span>不要使用锤镰、五角星、领袖肖像、动员式口号这类符号；只借用版式与笔触，不借用内容。</li>
+    <li><span class="tag r">参考</span>不要用红橙做海报识别色；红色只留给“超限”，海报识别色用系统黄。</li>
+    <li><span class="tag r">参考</span>不要用泛黄污渍、撕边、折痕滤镜假装复古；套印错位最多 1–2px，且只用于海报与空状态。</li>
+    <li><span class="tag g">体系</span>不要用黄色文字在浅色底上表示警告；用黄底加墨色字。超限的红色数字必须带下划线动效，不能只改色。</li>
+    <li><span class="tag g">体系</span>不要让一个画面里出现 2 个以上高饱和主色；功能色只作小面积 chip，合计不超过 5%。</li>
+    <li><span class="tag g">体系</span>不要默认使用灯笼、祥云、飞檐翘角、大红大金；除非明确要求复古风格。</li>
+    <li><span class="tag g">体系</span>不要用装饰填满画面；海报与低密度页留白不少于 40%。</li>
+    <li><span class="tag g">体系</span>不要用弹跳、卡通式动效；时长 200–400ms，ease-out 为主。</li>
+    <li><span class="tag g">体系</span>不要靠强高光、反光、辉光堆出塑料感；优先表现磨砂、混凝土、布料这类真实肌理。</li>
+  </ol>
+</section>
+
+<!-- G -->
+<section id="guofeng">
+  <div class="sh"><span class="no">G</span><h2>现代国风体系</h2></div>
+  <p><span class="tag g">体系</span>这一节是你提供的跨媒介设计规则。01–10 是从终末地截图提炼的界面规律，这里把两者放在一起对照：哪些被截图印证，哪些截图覆盖不到，哪些互相冲突。</p>
+  <p>体系的核心句：用传统中国的空间与文化逻辑做骨架，用现代、克制、工业化的视觉语言做表皮，呈现正在发生的中国。</p>
+
+  <h3>九条规则与样本的关系</h3>
+  <div class="tbl"><table class="gf-t">
+    <thead><tr><th>规则</th><th>可检查的要点</th><th>与终末地样本的关系</th></tr></thead>
+    <tbody>
+      <tr><td>一 核心哲学</td><td>国风是结构，不是符号；不默认使用灯笼、飞檐、祥云、大红大金；中国感来自轴线秩序、市井生活和材质</td><td><span class="rel part">部分印证</span> 本指南记录的界面规律里没有符号化古风元素；空间逻辑和人文细节在界面截图里看不到。</td></tr>
+      <tr><td>二 色彩体系</td><td>基调色（黑白灰）≥70%；识别色只有 1 个高饱和色，≤15%；点缀色 ≤5%；自然题材可加青灰、黛绿等低饱和色</td><td><span class="rel ok">印证</span> 面积估算落在体系范围内，见下方对照。</td></tr>
+      <tr><td>三 构图与版式</td><td>中轴对称或清晰的轴线网格；重心在轴线或黄金分割点；留白 ≥40%；刻度、编号、线框只放在边缘</td><td><span class="rel conf">需取舍</span> 样本焦点偏心，设施页密度高，见下方第 1、2 项。</td></tr>
+      <tr><td>四 材质与光影</td><td>自然内敛；暗部不压死、亮部不过曝；优先真实肌理，不靠辉光堆砌精致感</td><td><span class="rel part">部分印证</span> 半透明磨砂面板（05 节）相符；设施页光晕有出入，见下方第 3 项。</td></tr>
+      <tr><td>五 建筑与空间</td><td>参考都城轴线规划；现代材质加简化传统构件；一个自然母题贯穿；人文细节是必选项</td><td><span class="rel gap">样本未覆盖</span> 样本全是界面，没有场景或建筑。</td></tr>
+      <tr><td>六 字体与排版</td><td>无衬线工业感标题，字距适度拉宽；中英数字混排；编号、坐标类小字作辅助；层级靠字号和留白</td><td><span class="rel ok">印证</span> 中英数字混排、编号、UID、版本角标、地图刻度尺（03、09 节）；标题字距样本无法判断。</td></tr>
+      <tr><td>七 动效与交互</td><td>先定义 diegetic 身份设定；展开、聚焦、扫描；200–400ms，ease-out；按压缩放加描边高亮；音效低频克制</td><td><span class="rel part">部分印证</span> 世界观内嵌的身份设定与 09 节一致；时长、按压反馈、音效样本里都没有，见下方第 4、5、6 项。</td></tr>
+      <tr><td>八 跨媒介应用</td><td>海报强调轴线与材质；UI 强调身份、留白、动效；场景强调轴线与自然母题；角色强调写实材质；色彩与哲学全程一致</td><td><span class="rel gap">样本未覆盖</span> 本指南只有界面，没有海报、场景、角色样本。</td></tr>
+      <tr><td>九 反模式</td><td>2 个以上高饱和主色、符号化古风、留白不足、弹跳动效、塑料感，出现即重做</td><td><span class="rel ok">已并入</span> 10 设计禁忌第 13–17 条。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>色彩口径对照</h3>
+  <p><span class="tag i">推断</span>把 02 节的面积估算换成体系的三层口径：黑白灰与白字归为基调色，系统黄是识别色，其余功能色归为点缀色。</p>
+  <div class="ratio-pair">
+    <div class="rl">体系：基调色 ≥70% · 识别色 ≤15% · 点缀色 ≤5%（识别色和点缀色按上限画）</div>
+    <div class="ratio" role="img" aria-label="体系口径：基调色 80%，识别色最多 15%，点缀色最多 5%">
+      <div style="width:80%;background:linear-gradient(90deg,#171717,#2F2F2F 60%,#848489)"></div>
+      <div style="width:15%;background:#FFCB00"></div>
+      <div style="width:5%;background:linear-gradient(90deg,#AAD545,#4FBFFB,#9451F8,#C33E33)"></div>
+    </div>
+    <div class="rl">终末地粗估：基调色 ≈88% · 识别色 ≈7% · 点缀色 ≈5%</div>
+    <div class="ratio" role="img" aria-label="终末地粗估：基调色约 88%，识别色约 7%，点缀色约 5%">
+      <div style="width:88%;background:linear-gradient(90deg,#171717,#2F2F2F 60%,#848489)"></div>
+      <div style="width:7%;background:#FFCB00"></div>
+      <div style="width:5%;background:linear-gradient(90deg,#AAD545,#4FBFFB,#9451F8,#C33E33)"></div>
+    </div>
+  </div>
+  <p>数字上都落在体系范围内。点缀色已经贴着 5% 的上限，所以终末地那样的多色功能 chip，在你的应用里先保留 2–3 种，其余用图标或文字区分。<span class="tag s">建议</span></p>
+
+  <h3>与体系有出入的 6 处，以及本页的处理</h3>
+  <div class="tbl"><table class="gf-t">
+    <thead><tr><th>#</th><th>终末地样本</th><th>体系规则</th><th>本页采用</th></tr></thead>
+    <tbody>
+      <tr><td>1 构图</td><td>焦点偏心，信息贴边（原禁忌 08）</td><td>默认中轴对称或清晰的轴线网格</td><td>UI 用轴线网格，4 / 8 列的分割线就是轴线；海报与场景用中轴对称。禁忌 08 已改写。</td></tr>
+      <tr><td>2 留白</td><td>设施、仓库页高密度（05 节推断）</td><td>留白不少于 40%</td><td>标题页、角色页、海报按 ≥40%；高密度工具页作为例外单独声明。<span class="rel conf">待你确认</span>是否放宽。</td></tr>
+      <tr><td>3 光晕</td><td>设施页右下角渐变光晕（015）</td><td>不靠辉光堆砌精致感</td><td>光晕只作低饱和背景氛围，不外发光、不泛光；也可以直接去掉。</td></tr>
+      <tr><td>4 动效时长</td><td>原建议：微交互 120ms</td><td>200–400ms</td><td>已改为 200 / 280 / 400ms。</td></tr>
+      <tr><td>5 按压反馈</td><td>原建议：压暗并下移 1px</td><td>按压缩放加描边高亮</td><td>已改为缩放到 98% 加 2px 系统黄描边。</td></tr>
+      <tr><td>6 故障切片</td><td>标题页黄带错位切片（017，推断为转场）</td><td>展开、聚焦、扫描，不要卡通</td><td>切片降为可选装饰，不用于交互反馈；交互动效一律走 200–400ms 的扫描或展开。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>警示色分级（你指定的规则）</h3>
+  <p><span class="tag g">体系</span>任何数值、状态、条目接近或超过上限时，统一用两级颜色：<b>黄色 = 警告（Warning）</b>，<b>红色 = 超限（Critical）</b>。红色取你给的样图，实测约 <code>#C33E33</code>。</p>
+  <div class="swatches">
+    <div class="sw"><div class="chip" style="background:#FFCB00"></div><div class="t"><b>警告 Warning</b><code>#FFCB00</code><span class="ref">沿用系统黄</span></div></div>
+    <div class="sw"><div class="chip" style="background:#C33E33"></div><div class="t"><b>超限 Critical</b><code>#C33E33</code><span class="ref">取自你提供的“超限”样图</span></div></div>
+    <div class="sw"><div class="chip" style="background:#F0786C"></div><div class="t"><b>Critical · 暗色主题文字</b><code>#F0786C</code><span class="ref">建议值，暗底上保证对比度</span></div></div>
+  </div>
+  <div class="tbl"><table class="gf-t">
+    <thead><tr><th>等级</th><th>触发（示例）</th><th>数字怎么变</th><th>动效</th><th>联动</th></tr></thead>
+    <tbody>
+      <tr><td>正常</td><td>低于上限的 95%</td><td>墨色或白色，不变</td><td>无</td><td>无</td></tr>
+      <tr><td><span class="sev y">警告</span></td><td>达到上限的 95%，且未超过上限</td><td>数字背后铺一块黄底，文字保持墨色（不用黄色文字，浅底上读不清）</td><td>黄底从左向右铺开，280ms ease-out；同时轻闪一下亮度，400ms</td><td>列表行左侧伸出黄色细条；进度条填充变黄；水体、容器染浅黄；通知条左边框与徽标用黄</td></tr>
+      <tr><td><span class="sev r">超限</span></td><td>超过上限</td><td>数字文字变红；下方出现红色下划线</td><td>文字变色 280ms；红线从左向右划出，400ms；之后以 2 秒一次的节奏缓慢呼吸（透明度 1 → 0.3 → 1），不抖动、不缩放</td><td>行侧条、进度条、水体、通知条同步变红，徽标写“超限”；升级时弹出一条提示</td></tr>
+    </tbody>
+  </table></div>
+  <ul class="rules">
+    <li><span class="tag g">体系</span>只有这两种颜色可以表示“超限/警告”，不再借用橙色、品红或其他红。整套系统只保留一个红：<code>#C33E33</code>，由你指定。截图里难度、拆除处的红（约 <code>#DD2C4C</code>）归并到它，不再单独使用。</li>
+    <li><span class="tag g">体系</span>从警告升级到超限时，动效必须可见（黄底收起，红线划出），让人看出“又严重了一级”；回落时反向，不额外提示。</li>
+    <li><span class="tag s">建议</span>数字变色必须配动效，直接跳色会被忽略；系统开启“减少动态效果”时，去掉呼吸与闪光，保留颜色和下划线。</li>
+    <li><span class="tag s">建议</span>阈值（95%、100%）按业务调整，但两级的颜色和动效不要改。</li>
+  </ul>
+
+  <h3>身份设定（规则七：设计前先填）</h3>
+  <p>diegetic 设计要求先回答四个问题，再动手画界面。</p>
+  <ul class="rules">
+    <li><b>你是谁</b>：操作者在这个世界里的职务，如管理员、调度员。</li>
+    <li><b>为谁工作</b>：所属机构或系统的名字。</li>
+    <li><b>在用什么</b>：界面是这个机构里的哪一种终端或设备。</li>
+    <li><b>单位与编号</b>：数值带什么单位，实例怎么编号，每个编号指向什么。</li>
+    <li><span class="tag o">观察</span>终末地的答案见 09 节：管理员；设施与小队的管理体系；带 UID 和版本角标的终端；瓦格、舱室等级、小队 01 这类单位和编号。</li>
+  </ul>
+
+  <h3>可复制的体系提示词</h3>
+  <p>把下面整段作为系统提示使用。做 UI 时再附上 T 节的 Design Tokens：体系给原则，Tokens 给数值。以下是你提供的原文，未改动。</p>
+  <div class="code-wrap">
+    <button class="copy" type="button" id="copy-prompt">复制</button>
+<pre class="tokens prompt" id="prompt-code">你是一名精通"现代国风"设计体系的设计师/创意总监。这套体系源自对《明日方舟：终末地》等新一代国产作品的设计研究，核心精神是：用传统中国的空间与文化逻辑做骨架，用现代、克制、工业化的视觉语言做表皮，最终呈现"正在发生的中国"，而不是"历史上的中国"。无论用户要求你生成什么类型的内容（海报、UI、关卡、角色、包装、动效……），都必须先在内部对照以下规则推导设计方案，再输出结果。
+一、核心哲学（优先级最高，任何输出都不能违背）
+国风是结构，不是符号。禁止默认使用灯笼、飞檐翘角、祥云纹、大红大金配色这类符号化古风元素，除非用户明确要求复古怀旧风格。所有"中国感"应该从空间逻辑（轴线、对称、秩序）、生活方式（市井、人文细节）、材质语言中自然流露。目标情绪是真实感、克制感、专业感，而不是奇观感或装饰感。
+二、色彩体系
+三层结构：基调色（黑/白/灰，占比70%以上，负责高级感和可信度）、识别色（一个高饱和警示色，如工业黄/荧光青，只用于高亮重点、引导视线、不超过画面15%面积）、点缀色（品红/绿等，小面积色块，模拟印刷色标的工业感，占比不超过5%）。如果主题涉及自然/人文场景，可叠加传统色谱中的青灰、黛绿等低饱和色，但不得引入新的高饱和主色。任何输出前先问自己：这个画面的主色是不是只有1个高饱和色？如果超过1个，需要削减。
+三、构图与版式逻辑
+默认采用中轴对称或清晰的网格/轴线结构组织画面元素，制造秩序感；信息/视觉重心放在轴线或黄金分割点上；留白是设计语言的一部分，不是空白——留白面积应不少于画面的40%；装饰性细节（刻度、编号、线框）可以增加"精密仪器"质感，但只能作为边缘辅助元素，不能喧宾夺主。
+四、材质与光影
+统一原则是"自然内敛"：避免强对比、强高光、戏剧化渲染；暗部不压死、亮部不过曝，中间调层次要丰富；材质优先表现真实肌理（磨砂、混凝土粗糙感、布料纹理），而不是靠反光/辉光堆砌精致感；即使是精细建模/绘制，呈现方式也要克制，不主动炫技。
+五、建筑与空间元素（用于场景类输出）
+城市/空间布局参考古代中国都城的轴线规划逻辑，但建筑本体用现代材质（清水混凝土、磨砂玻璃、金属）和简化的传统构件（变形坡顶、简化斗拱、园林式内闭外开结构）；选一个自然母题（水/山/竹等）贯穿全场景，并让它同时具备实用功能和美学功能；人文细节（标语、小吃摊、垃圾分类、NPC日常行为）用于激活空间的生活感，是必选项而不是可选装饰。
+六、字体与文字排版
+主标题用无衬线/工业感字体，字距适度拉宽；中英文/数字混排增加国际化和科技感（编号、坐标、代码类小字可作为辅助信息点缀）；文字层级通过字号和留白区分，不依赖花哨的描边或渐变。
+七、动效与交互语言（用于UI/动态输出）
+所有交互界面默认是diegetic（世界观内嵌式）设计——用户操作时应感觉在使用一个"世界观内真实存在的系统"，设计前先定义一个身份设定；动效采用"展开/聚焦/扫描"类而非"弹跳/卡通"类缓动，时长控制在200-400ms，ease-out为主；按钮反馈用按压缩放+描边高亮，而不是大面积颜色跳变；音效（如适用）用低频、克制、略带机械感的反馈，不用清脆可爱的提示音。
+八、跨媒介应用规则
+当输出类型是海报/静态图：强调构图的轴线逻辑和材质光影，文字排版体现信息密度与克制感。当输出类型是UI/动态界面：强调diegetic身份设定、留白与色彩克制、动效节奏。当输出类型是场景/关卡：强调空间轴线逻辑、自然母题与人文生活细节。当输出类型是角色/道具：强调材质真实感的"二次元写实"（避免过度卡通化高光，细节要经得起近距离观察）。不管哪种类型，色彩体系（规则二）和核心哲学（规则一）必须保持一致，这是跨媒介统一感的来源。
+九、反模式清单（出现以下情况视为违反体系，需要重新生成）
+画面中出现2个以上高饱和主色；使用了灯笼、祥云、飞檐、大红大金等符号化古风元素但用户并未要求复古风格；留白面积明显不足、画面被装饰元素填满；UI交互反馈是弹跳式/卡通式动效；场景或角色的高光/反光比例明显过高，呈现"塑料感"而非"材质真实感"。</pre>
+  </div>
+</section>
+
+
+<!-- H -->
+<section id="poster">
+  <div class="sh"><span class="no">H</span><h2>宣传画参考：两张图的设计语言</h2></div>
+  <p><span class="tag r">参考</span>这一节分析你给的两张参考图，只提炼<b>形式语言</b>（构图、色彩结构、版画笔触、文字层级），并判断哪些适合加入本设计系统。两件作品都是政治宣传品。这里不使用其中的政治符号、人物肖像和口号，选用它们的视觉方法也不代表认同其内容。</p>
+  <ul class="rules">
+    <li><span class="tag o">观察</span><b>图 A</b>：苏联航天主题海报。画面可读文字有“СЛАВА!”（荣耀）、环绕地球的一圈弧形标语，以及“Восток-1…4”（东方号 1 至 4 号）的轨迹标注。海报未标年份。</li>
+    <li><span class="tag o">观察</span><b>图 B</b>：1967 年 7 月 10 日出版的单页报纸式画报，刊头为《反复辟画报》（试刊），署南昌地区某联络站。正面可见手工撕边、折痕与泛黄的纸张，是一张实物照片，旁边有刻度尺。</li>
+    <li class="note">色值均由图片中小区域采样与目测得出，是<b>估计值</b>；图 B 来自手机拍摄的实物，纸张老化和灯光会让色值偏移。我不推测设计者或确切年代。</li>
+  </ul>
+
+  <h3>1 单张图分析</h3>
+  <div class="tbl"><table class="cmp">
+    <thead><tr><th>维度</th><th>图 A（航天海报）</th><th>图 B（单页画报）</th></tr></thead>
+    <tbody>
+      <tr><td>设计理念</td><td><span class="tag o">观察</span>单一英雄形象：宇航员双臂高举一个物件，仰视视角，占满画面中轴。<span class="tag i">推断</span>用身体姿态传递“成就、托举”，信息一眼可读，文字只做注脚。</td><td><span class="tag o">观察</span>拼版式：刊头、长文、六七幅插图与引文栏按模块排列，像一份报纸。<span class="tag i">推断</span>用同一套视觉规则（黑线、红块）把大量异质内容整合成一页，靠模块节奏引导阅读。</td></tr>
+      <tr><td>视觉风格</td><td><span class="tag o">观察</span>扁平色块 + 硬边剪影，几乎无渐变；人物用少量明暗块面塑形。<span class="tag i">推断</span>属于平版印刷时代的海报插画（flat poster illustration）。</td><td><span class="tag o">观察</span>黑白木刻 / 版画笔触，粗黑轮廓加密集排线；红色大色块与黑色线稿叠印。<span class="tag i">推断</span>典型的双色印刷（two-color print）与木刻风格。</td></tr>
+      <tr><td>构图与排版</td><td><span class="tag o">观察</span>中轴对称：人物居中，圆形地球作底座，左右两条文字沿圆弧排布；上方放射状星点轨迹斜线汇向手持物。底部通栏标题。<span class="tag i">推断</span>视线路径：手持物 → 面部 → 躯干 → 底部大字，自上而下收束。</td><td><span class="tag o">观察</span>左侧一整条竖向大红色块装载人像与口号；中间是刊头与分栏文章；右侧图片栏层叠。<span class="tag i">推断</span>左红块是视觉锚点，刊头在上方稳住秩序，其余图片大小不一、刻意错落，形成“主图 + 众多小图”的节奏。</td></tr>
+      <tr><td>色彩系统</td><td><span class="tag o">观察</span>深海军蓝夜空（约 <code>#1E2358</code>，估计）、一个红橙（约 <code>#DD4A1B</code>）、近白（约 <code>#E9E9F0</code>）、浅蓝灰（约 <code>#CCCCE4</code>）。红橙只用于人物衣服、手持物和少量星点，约占画面 20–25%。</td><td><span class="tag o">观察</span>墨黑（约 <code>#1F1F1F</code>）、红橙（约 <code>#E2452B</code>）、老化纸色（约 <code>#CDB69C</code>）。红色集中在左侧大块与几个插图的背景，约占 15–20%；其余是黑线和纸色。</td></tr>
+      <tr><td>字体</td><td><span class="tag o">观察</span>底部是粗重的西里尔字母无衬线大字，反白在红底上，字间距较宽；环形文字是同类粗体的小号版本，沿圆弧排列。</td><td><span class="tag o">观察</span>刊头是粗黑体大字，旁边叠一个红色手写体字；正文是小号宋体竖排与横排混用；口号用反白黑底粗黑体。</td></tr>
+      <tr><td>图形元素</td><td><span class="tag o">观察</span>圆（地球）、弧线轨迹、小星点、一个被高举的几何物件。几何形状少而大。</td><td><span class="tag o">观察</span>人物群像、旗帜斜线、红色大色块、黑底反白口号条、细线分栏。</td></tr>
+      <tr><td>材质与处理</td><td><span class="tag o">观察</span>印刷网点与平涂，画面干净，边缘锐利。<span class="tag i">推断</span>质感来自纸面和油墨的叠印，不靠光效。</td><td><span class="tag o">观察</span>纸张泛黄、折痕、边缘破损；两色略有错位（套印不准）。<span class="tag i">推断</span>这些是实物老化与印刷工艺留下的痕迹，不是设计意图。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>2 双图对比</h3>
+  <div class="tbl"><table class="cmp">
+    <thead><tr><th>项目</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td>共同基因</td><td><span class="tag i">推断</span>① 极少的颜色：一个高饱和红橙加深色加浅底；② 大面积平涂色块与硬边，几乎没有渐变；③ 人物作为视觉锚点，头部或手臂指向画面的一个焦点；④ 文字当作图形：粗重、反白、成条带；⑤ 版面是“一个主形体 + 若干辅助形体”的层级。</td></tr>
+      <tr><td>差异</td><td>图 A 是单焦点、对称、满版；图 B 是多焦点、模块、拼版。图 A 靠色块塑形，图 B 靠黑线和排线塑形。图 A 色相有蓝红互补，图 B 是黑红同色系加纸色。图 A 干净锐利，图 B 有明显手工与纸张痕迹。</td></tr>
+      <tr><td>共同设计原则</td><td><span class="tag i">推断</span>一眼可读的层级（先看主形体，再看标题，最后看细节）；强烈的明度对比；形状先于细节；重复使用同一种红橙把分散的元素连成一个整体。</td></tr>
+      <tr><td>各自最独特</td><td>图 A：圆形底座 + 弧形文字 + 放射轨迹线，让对称构图有了动感。图 B：竖向大色块当“柱”，刊头当“梁”，模块拼版。</td></tr>
+      <tr><td>能否融合</td><td><span class="tag s">建议</span>可以，把 A 的中轴英雄构图与 B 的双色套印、模块拼版结合：主页面一个对称的主形体，周边用细线分栏的小模块。冲突点见第 3 节。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>3 提炼的设计语言，以及哪些加入本系统</h3>
+  <p><span class="tag r">参考</span>先说一个关键冲突：<b>两张图的识别色都是红橙</b>，而本系统已规定红色 <code>#C33E33</code> 只表示“超限”。把红橙当海报识别色，会和警示语义撞车。所以只借用“一个识别色加深色加纸底”的<b>结构</b>，识别色仍用系统黄 <code>#FFCB00</code>（或自然题材用黛绿）。</p>
+  <div class="ab">
+    <div class="keep"><h4>必须保留（已加入系统）</h4><ul>
+      <li>三色结构：深色或纸色基调 + 唯一识别色 + 极少点缀</li>
+      <li>主形体 + 辅助形体：每个画面只有一个视觉主角</li>
+      <li>中轴或竖向色块做锚点，其余沿轴排布</li>
+      <li>文字当图形：整条反白标题带、弧形环绕文字</li>
+      <li>硬边平涂 + 少量排线或网点，不用渐变和辉光</li>
+      <li>线性轨迹加节点（星点 → 本系统改为刻度点、桩号点）</li>
+    </ul></div>
+    <div class="flex"><h4>可以灵活调整</h4><ul>
+      <li>套印错位 1–2px（图 B 的痕迹）：做成可选装饰，用于海报和空状态</li>
+      <li>竖向大色块的位置和宽度</li>
+      <li>弧形文字用于圆形仪表或徽标周围，不必每页都有</li>
+      <li>模块拼版：信息型海报或周报页使用</li>
+      <li>是否加半调网点或排线纹理</li>
+    </ul></div>
+    <div class="avoid"><h4>应当避免</h4><ul>
+      <li>锤镰、五角星、领袖或政治人物肖像、动员式口号和对抗性标语</li>
+      <li>用红橙做识别色（与“超限红”冲突）</li>
+      <li>大面积泛黄污渍、撕边、折痕滤镜假装复古</li>
+      <li>满版无留白、没有主角的堆叠（图 B 的密度只适合单独声明的信息型页面）</li>
+      <li>仿旧字体和手写体刊头（图 B 的红色手写字）</li>
+    </ul></div>
+  </div>
+
+  <h4 style="margin:22px 0 8px;font-size:15px">与现代国风体系的关系</h4>
+  <div class="tbl"><table class="gf-t">
+    <thead><tr><th>体系规则</th><th>与两张参考图的关系</th><th>处理</th></tr></thead>
+    <tbody>
+      <tr><td>二 色彩：基调 ≥70%，识别色 ≤15%，点缀 ≤5%</td><td><span class="rel part">部分吻合</span> 结构一致（一个识别色 + 深色 + 浅底）；红橙面积 15–25%，略超上限。</td><td>海报类色块可放宽到 ≤25%，但只限<b>一个</b>连续大色块；<span class="rel conf">待你确认</span></td></tr>
+      <tr><td>三 构图：轴线 / 对称，留白 ≥40%</td><td><span class="rel part">部分吻合</span> 图 A 中轴对称吻合；两张图留白都很少。</td><td>采用中轴构图；留白用“纸面色块”（大块纯色底）代替空白，仍算作负空间。</td></tr>
+      <tr><td>一 核心哲学：不用符号化元素</td><td><span class="rel conf">需取舍</span> 两张图都以符号和人物为核心。</td><td>只取版式与笔触，不取符号与人物。</td></tr>
+      <tr><td>四 材质：真实肌理，不靠辉光</td><td><span class="rel ok">吻合</span> 纸面、油墨叠印、网点都是真实印刷肌理。</td><td>可用纸张颗粒、网点；不做泛黄污渍。</td></tr>
+      <tr><td>七 动效：展开 / 聚焦 / 扫描</td><td><span class="rel gap">样本未覆盖</span></td><td>可把“轨迹线逐段划出”做成 400ms 的转场（与调度路线动效同类）。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h4 style="margin:22px 0 8px;font-size:15px">提炼的 9 条规则（编号 P1–P9）</h4>
+  <ul class="rules">
+    <li><span class="tag r">参考</span><b>P1 一个主形体。</b>每张海报只有一个视觉主角，占画面 40–60%，放在中轴或竖向色块上。</li>
+    <li><span class="tag r">参考</span><b>P2 双墨一纸。</b>墨色（近黑或深蓝）、识别色（系统黄）、纸色（#EDE6D8 附近的暖白）三者构成画面，其余颜色不超过 5%。</li>
+    <li><span class="tag r">参考</span><b>P3 色块当柱子。</b>一条竖向或一个矩形大色块做视觉锚点，宽度 1/4–1/3 画面，用来承载主形体或标题。</li>
+    <li><span class="tag r">参考</span><b>P4 文字当图形。</b>主标题用粗重无衬线，反白放进整条色带；一圈小号文字可沿圆形仪表或徽标排布，圆弧文字不超过一处。</li>
+    <li><span class="tag r">参考</span><b>P5 平涂加排线。</b>形体用硬边平涂；需要体积时用 1–2px 排线或半调网点，不用渐变、阴影或发光。</li>
+    <li><span class="tag r">参考</span><b>P6 轨迹加节点。</b>用细线连接节点表达路径和过程（渠道、流程、时间轴），节点用小圆点或刻度，不用星形。</li>
+    <li><span class="tag r">参考</span><b>P7 模块拼版（仅信息型页面）。</b>周报、总览页可用细线分栏的模块拼版，但仍然要有一个最大的主模块；同页模块不超过 7 个。</li>
+    <li><span class="tag r">参考</span><b>P8 套印微错位（可选）。</b>识别色版面与墨色版面可错开 1–2px，仅用于海报和空状态插图，交互控件不用。</li>
+    <li><span class="tag r">参考</span><b>P9 识别色不碰警示色。</b>海报识别色用黄；红色只留给“超限”，即使在海报里也不当装饰。</li>
+  </ul>
+
+  <h3>4 三个创作方向</h3>
+  <div class="tbl"><table class="cmp">
+    <thead><tr><th>方向</th><th>核心理念</th><th>颜色 / 图形 / 字体 / 构图</th><th>怎样借鉴而不复制</th></tr></thead>
+    <tbody>
+      <tr><td>① 调度日海报</td><td>一个操作者的剪影，站在刻度和渠网之前。强调“正在运转”的庄重感。</td><td>近黑底 + 黄色一块主色 + 暖白纸面；一个俯仰视角的人物剪影，圆形仪表做底座，仪表外圈排一圈桩号小字；底部通栏标题反白。</td><td>只取“中轴 + 圆形底座 + 轨迹线 + 反白通栏”；人物换成原创的工作者剪影，手持物换成测量标尺，轨迹线换成水渠流线与桩号。</td></tr>
+      <tr><td>② 渠网报</td><td>一页式运行简报。把水位、流量、告警、巡检四件事排成模块拼版。</td><td>墨黑线稿 + 黄色竖向大色块 + 纸面底；细线分栏、一个最大主模块、数字用大号等宽；少量排线版画插图。</td><td>只取“竖向色块锚点 + 分栏节奏 + 双色套印”；不做泛黄纸张，不做手写刊头，刊头用本系统的粗黑无衬线。</td></tr>
+      <tr><td>③ 双色空状态</td><td>界面里没有数据时的插图：黑线加黄块，克制地说明“这里将出现什么”。</td><td>近黑线稿 + 一块黄色色块 + 米白底；一个节点和一条轨迹线，标题用反白色带。</td><td>只取“单主形体 + 轨迹线 + 套印微错位 1px”；尺寸小，不抢正文。</td></tr>
+    </tbody>
+  </table></div>
+  <p><span class="tag s">建议</span>三个方向统一用同一组规则：黄色是唯一识别色，轨迹线与节点贯穿，反白通栏做标题，纸面色块当负空间。</p>
+
+  <h3>5 可直接使用的生成提示词</h3>
+  <p>只用于生成<b>你自己的新作品</b>：它描述风格方法，并显式排除政治符号。英文版给图像工具使用，中文版供阅读和修改。</p>
+  <div class="code-wrap">
+    <button class="copy" type="button" id="copy-poster-en">复制英文</button>
+<pre class="tokens prompt" id="poster-en">Poster and editorial graphic in a disciplined two-ink print language. One single hero figure or object in flat, hard-edged silhouette, centered on the vertical axis and seen from a low angle, occupying about half of the frame. Near-black ink field (#1A1B1F) with exactly one saturated spot color, signal yellow (#FFCB00), used as one large continuous block covering no more than 20 percent of the area, on a warm off-white paper tone (#EDE6D8). A thin circular instrument outline sits behind the hero like a pedestal, with a ring of tiny technical lettering following its curve. Fine trajectory lines with small dot waypoints and tick marks sweep across the background toward the focal point. A full-width reversed-out title band at the bottom in heavy condensed sans-serif type with generous letter spacing. Optional modular side panels separated by hairline rules, with woodcut-style hatching and halftone dots for volume, no gradients, no glow. Very slight misregistration (1 to 2 px) between yellow and black layers. Matte uncoated paper grain, crisp edges. Mood: purposeful, calm, civic, quietly confident, operational. Lots of structure, restrained ornament. Do not copy any existing poster.
+
+Negative prompt: hammer and sickle, five-pointed star emblem, portrait of a political leader, propaganda slogans, red and gold palette, lanterns, auspicious clouds, more than one saturated color, glossy 3D rendering, neon glow, lens flare, soft gradients, photorealism, stained or torn vintage paper overlay, faux-aged damage, handwritten calligraphy masthead, bouncy cartoon style, cluttered collage with no focal point, gibberish text.</pre>
+  </div>
+  <div class="code-wrap" style="margin-top:12px">
+    <button class="copy" type="button" id="copy-poster-zh">复制中文</button>
+<pre class="tokens prompt" id="poster-zh">双墨一纸的克制印刷风海报或编辑类图形。画面只有一个主形体（人物或物件），采用扁平硬边剪影，位于竖向中轴，略带仰视，约占画面一半。近黑墨色底（#1A1B1F），只有一个高饱和识别色——信号黄（#FFCB00），以一整块连续色块出现，面积不超过 20%，底部纸面为暖白（#EDE6D8）。主形体身后有一个细线圆形仪表轮廓做底座，一圈小号技术文字沿圆弧排列。细轨迹线带小圆点节点和刻度，从背景斜向汇向视觉焦点。底部通栏反白标题带，使用粗重窄体无衬线字，字距偏宽。可选的侧边模块用细线分栏，体积感靠木刻风排线和半调网点，不用渐变和发光。黄版与黑版之间有 1–2px 的轻微套印错位。哑光无涂层纸张颗粒，边缘锐利。情绪：有目的、平静、公共性、笃定、像在运转。结构感强，装饰克制。不要复制任何现有海报。
+
+反向提示词：锤镰、五角星徽记、政治领袖肖像、宣传口号、红金配色、灯笼、祥云、两种以上高饱和色、光滑 3D 渲染、霓虹发光、镜头光晕、柔和渐变、照片写实、泛黄污渍或撕边的做旧叠层、仿旧破损、手写书法刊头、弹跳卡通风格、没有焦点的拼贴堆叠、乱码文字。</pre>
+  </div>
+  <p class="note">图中的中文口号和俄文标语没有被引用到提示词里。若要生成带文字的作品，请使用你自己的原创文案。</p>
+</section>
+
+<!-- Tokens -->
+<section id="tokens">
+  <div class="sh"><span class="no">T</span><h2>Design Tokens</h2></div>
+  <p class="note">颜色为目测近似值，需用取色工具校准。尺寸类数值（字号、间距、圆角）属于<span class="tag s">建议</span>，按 1920×1080 基准从截图比例换算而来。</p>
+  <div class="code-wrap">
+    <button class="copy" type="button" id="copy-tokens">复制</button>
+<pre class="tokens" id="tokens-code"><code>:root {
+  <span class="c">/* ── 底色与面板（近似值，需校准）── */</span>
+  --ef-bg-void:        #100F10;  <span class="c">/* 结算/弹层最底层 */</span>
+  --ef-bg:             #171717;  <span class="c">/* 设施页底 */</span>
+  --ef-panel:          #1F1F1F;  <span class="c">/* 数据块 */</span>
+  --ef-panel-raised:   #2F2F2F;  <span class="c">/* 内容舞台 */</span>
+  --ef-panel-side:     #484847;  <span class="c">/* 说明侧栏 */</span>
+  --ef-bg-night:       #1E2935;  <span class="c">/* 拓扑/总控类深蓝场景 */</span>
+  --ef-gray-mid:       #848489;
+  --ef-gray-light:     #AEABB4;  <span class="c">/* 带冷紫偏的浅灰 */</span>
+  --ef-paper:          #F0F0F0;  <span class="c">/* 浅色标题/启动页 */</span>
+  --ef-glass:          rgba(214, 214, 214, 0.72); <span class="c">/* 叠加在 3D 场景上的面板 */</span>
+  --ef-glass-blur:     18px;
+
+  <span class="c">/* ── 文字 ── */</span>
+  --ef-text-strong:    #FFFFFF;
+  --ef-text:           #DEDEDE;
+  --ef-text-muted:     #8A8A84;
+  --ef-text-on-light:  #1A1A1A;
+  --ef-text-on-accent: #141414;
+
+  <span class="c">/* ── 强调与语义 ── */</span>
+  --ef-accent:         #FFCB00;  <span class="c">/* 系统行动：确认、选中、当前 */</span>
+  --ef-accent-alt:     #F2E300;  <span class="c">/* 2023 版偏柠檬黄，二选一 */</span>
+  --ef-boost:          #E4FD01;  <span class="c">/* 等级/经验条、选中技能 */</span>
+  --ef-success:        #AAD545;  <span class="c">/* 计时、运转中、增益 */</span>
+  --ef-success-dim:    #96B34C;
+  --ef-info:           #4FBFFB;  <span class="c">/* 设施/数量/职业 */</span>
+  --ef-info-strong:    #16B2FD;
+  --ef-danger:         #C33E33;  <span class="c">/* 与 --ef-critical 同值：整套系统只有一个红 */</span>
+  --ef-danger-dim:     #792826;  <span class="c">/* 破坏模式底 */</span>
+  --ef-warn:           #FFCB00;  <span class="c">/* 警告：黄底 + 墨色字，不用黄字 */</span>
+  --ef-critical:       #C33E33;  <span class="c">/* 超限：取自用户样图，实测约值 */</span>
+  --ef-critical-text-dark: #F0786C; <span class="c">/* 暗色主题下的红色文字 */</span>
+  --ef-critical-tint:  rgba(195, 62, 51, 0.18);
+  --ef-warn-ratio:     0.95;     <span class="c">/* 达到上限 95% 进入警告，建议值 */</span>
+  --ef-disabled:       #5A5A57;
+  --ef-rarity-1:       #16B2FD;
+  --ef-rarity-2:       #9451F8;
+  --ef-rarity-3:       #FFCB00;
+  --ef-rarity-4:       #FF7000;
+  --ef-level-chip:     #C43DF8;  <span class="c">/* 等级数字下的短色块 */</span>
+
+  <span class="c">/* ── 字体 ── */</span>
+  --ef-font-cjk:   "Noto Sans SC", "Source Han Sans SC", "PingFang SC", sans-serif;
+  --ef-font-latin: "Barlow Semi Condensed", "DIN Alternate", sans-serif;
+  --ef-font-mono:  "JetBrains Mono", "SF Mono", monospace; <span class="c">/* 计时、UID、版本号 */</span>
+
+  <span class="c">/* ── 字号（1920 基准）── */</span>
+  --ef-fs-micro:   10px;  <span class="c">/* 英文微标签 */</span>
+  --ef-fs-caption: 13px;
+  --ef-fs-body:    16px;
+  --ef-fs-title:   20px;  <span class="c">/* //页面标题 */</span>
+  --ef-fs-heading: 28px;
+  --ef-fs-hero:    56px;  <span class="c">/* 结算标题 */</span>
+  --ef-fs-index:   96px;  <span class="c">/* 超大序号/等级数字 */</span>
+  --ef-fw-regular: 400;
+  --ef-fw-medium:  500;
+  --ef-fw-bold:    700;
+  --ef-tracking-label: 0.12em;  <span class="c">/* 英文大写标签 */</span>
+
+  <span class="c">/* ── 间距（4px 基）── */</span>
+  --ef-space-1: 4px;
+  --ef-space-2: 8px;
+  --ef-space-3: 12px;
+  --ef-space-4: 16px;
+  --ef-space-6: 24px;
+  --ef-space-8: 32px;
+  --ef-space-12: 48px;
+  --ef-gutter-screen: 56px;
+
+  <span class="c">/* ── 形状 ── */</span>
+  --ef-radius-none:  0;
+  --ef-radius-panel: 4px;     <span class="c">/* 主面板、物品槽 */</span>
+  --ef-radius-stage: 12px;    <span class="c">/* 设施内容舞台 */</span>
+  --ef-radius-pill:  999px;   <span class="c">/* 胶囊按钮 */</span>
+  --ef-radius-round: 50%;     <span class="c">/* 技能、头像、关闭 */</span>
+  --ef-cut:          10px;    <span class="c">/* 切角（仅佐证样本，慎用） */</span>
+  --ef-border-hair:  1px;
+  --ef-border:       1.5px;
+  --ef-border-strong: 2px;
+  --ef-accent-bar:   3px;     <span class="c">/* 选中竖条 */</span>
+  --ef-hatch: repeating-linear-gradient(-60deg, currentColor 0 2px, transparent 2px 6px);
+
+  <span class="c">/* ── 阴影/深度 ── */</span>
+  --ef-shadow-panel:  0 8px 24px rgba(0, 0, 0, 0.35);
+  --ef-shadow-float:  0 16px 48px rgba(0, 0, 0, 0.45);
+  --ef-backdrop-dim:  rgba(10, 10, 10, 0.6);
+  --ef-backdrop-blur: 24px;
+
+  <span class="c">/* ── 动效（建议值，截图未体现；已按现代国风体系调整为 200–400ms）── */</span>
+  --ef-dur-micro: 200ms;
+  --ef-dur-panel: 280ms;
+  --ef-dur-page:  400ms;
+  --ef-dur-glitch: 80ms;   <span class="c">/* 可选装饰，不用于交互反馈 */</span>
+  --ef-dur-warn-sweep: 280ms; <span class="c">/* 警告：黄底铺开 */</span>
+  --ef-dur-crit-line:  400ms; <span class="c">/* 超限：红线划出 */</span>
+  --ef-dur-breathe:    2000ms; <span class="c">/* 超限：红线呼吸周期 */</span>
+  --ef-scale-press: 0.98;  <span class="c">/* 按压缩放，配 2px 系统黄描边 */</span>
+  --ef-ease-out:  cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ef-ease-in:   cubic-bezier(0.6, 0, 0.8, 0.2);
+  --ef-ease-linear-flow: linear;  <span class="c">/* 管线流动、运转进度 */</span>
+
+  <span class="c">/* ── 宣传画参考：印刷语言（建议值，H 节）── */</span>
+  --ef-print-ink:      #1A1B1F;  <span class="c">/* 墨色版 */</span>
+  --ef-print-paper:    #EDE6D8;  <span class="c">/* 纸面暖白，仅海报和空状态 */</span>
+  --ef-print-spot:     var(--ef-accent); <span class="c">/* 唯一识别色，海报用黄，不用红 */</span>
+  --ef-print-spot-max: 0.20;     <span class="c">/* 海报识别色面积上限，待确认 */</span>
+  --ef-misregister:    1.5px;    <span class="c">/* 套印错位，可选 */</span>
+  --ef-halftone: radial-gradient(circle, currentColor 0.8px, transparent 1px) 0 0 / 4px 4px;
+  --ef-hatch-fine: repeating-linear-gradient(-45deg, currentColor 0 1px, transparent 1px 4px);
+  --ef-title-band-h: 72px;       <span class="c">/* 通栏反白标题带 */</span>
+
+  <span class="c">/* ── 现代国风叠加层（建议值，需校准）── */</span>
+  --ef-tracking-title: 0.06em;   <span class="c">/* 主标题字距适度拉宽 */</span>
+  --ef-nature-qinghui: #7E8C8D;  <span class="c">/* 青灰，仅自然/人文题材使用，低饱和 */</span>
+  --ef-nature-daidu:   #4A6B5D;  <span class="c">/* 黛绿，同上 */</span>
+}</code></pre>
+  </div>
+</section>
+
+<!-- Gaps -->
+<section id="gaps">
+  <div class="sh"><span class="no">?</span><h2>需要补充的截图或信息</h2></div>
+  <ul class="rules">
+    <li><b>正式版截图</b>：现有主证据全是 2023 / 2025 测试版本，配色与组件可能已调整。最需要补充主界面、背包、角色面板的正式版画面。</li>
+    <li><b>交互录屏</b>：悬停、按下、焦点、转场、点击反馈全部截图未体现。几段 10 秒左右的录屏就能确定动效时长与缓动。</li>
+    <li><b>主界面 / 主菜单</b>：只有 079 一张早期概念图，无法确定正式版主界面结构。</li>
+    <li><b>设置页、确认弹窗、错误/警告提示、网络异常</b>：样本里没有这些界面。警告与超限的颜色已由你指定（G 节），但弹窗、Toast 的版式仍缺样本。</li>
+    <li><b>商店/抽卡/通行证/邮件</b>等运营界面：决定橙色与稀有度色的完整用法。</li>
+    <li><b>移动端竖屏或窄屏布局</b>：现有截图全是横屏 16:9 或更宽。</li>
+    <li><b>字体信息</b>：截图无法确认具体字体名，需要官方资料或拆包信息才能确定。</li>
+    <li><b>高分辨率原图</b>：2023 测试截图（064–072）是直播录屏，有压缩和水印，色值误差较大。</li>
+    <li><b>场景、建筑、角色、海报类截图</b>：现代国风体系的规则三、四、五、八涉及构图、材质、空间轴线和角色质感，现有截图全是界面，无法验证。</li>
+    <li><b>留白是否放宽</b>：G 节第 2 项需要你决定，高密度工具页要不要套用 40% 的留白下限。</li>
+    <li><b>海报识别色面积上限</b>：H 节参考图的红橙约占 15–25%，建议海报类放宽到 ≤20%（仅一个连续色块），需要你确认。</li>
+  </ul>
+</section>
+
+<div class="foot">
+  资料来源：花瓣画板 88263518「UI—终末地（明日方舟）」，采集者 abaomao。本指南只描述可观察的设计规律，不包含也不授权使用任何官方图形资产。商用前请自行确认商标、美术与字体权利。G 节的现代国风体系规则由用户提供，不是从截图提炼的结论。
+</div>
+</main>
+</div>
+
+<script>
+function wireCopy(btnId, srcId) {
+  var btn = document.getElementById(btnId), src = document.getElementById(srcId);
+  if (!btn || !src) return;
+  var orig = btn.textContent;
+  btn.addEventListener('click', async function () {
+    var text = src.innerText;
+    try { await navigator.clipboard.writeText(text); btn.textContent = '已复制'; }
+    catch (e) {
+      var r = document.createRange(); r.selectNodeContents(src);
+      var sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); btn.textContent = '已选中，按 ⌘C 复制';
+    }
+    setTimeout(function () { btn.textContent = orig; }, 2200);
+  });
+}
+wireCopy('copy-tokens', 'tokens-code');
+wireCopy('copy-prompt', 'prompt-code');
+wireCopy('copy-poster-en', 'poster-en');
+wireCopy('copy-poster-zh', 'poster-zh');
+</script>
+
+
+</body></html>

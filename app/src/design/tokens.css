@@ -1,0 +1,189 @@
+/*
+ * Crossfeed design tokens
+ * Source: docs/design/endfield-style-guide.html, section T (Design Tokens).
+ * Raw palette values (--ef-*) are copied from the guide; colours there are
+ * eyeballed samples and may be recalibrated. Components must use the ROLE
+ * tokens further down, never raw --ef-* colours.
+ */
+
+:root {
+  /* ── Raw palette: bases and panels ── */
+  --ef-bg-void: #100f10;
+  --ef-bg: #171717;
+  --ef-panel: #1f1f1f;
+  --ef-panel-raised: #2f2f2f;
+  --ef-panel-side: #484847;
+  --ef-bg-night: #1e2935;
+  --ef-gray-mid: #848489;
+  --ef-gray-light: #aeabb4;
+  --ef-paper: #f0f0f0;
+  --ef-paper-guide: #e9e9e6;
+
+  /* ── Raw palette: text ── */
+  --ef-text-strong: #ffffff;
+  --ef-text: #dedede;
+  --ef-text-muted: #8a8a84;
+  --ef-text-on-light: #1a1a1a;
+  --ef-text-on-accent: #141414;
+
+  /* ── Raw palette: signal colours ── */
+  --ef-accent: #ffcb00;
+  --ef-success: #aad545;
+  --ef-success-dim: #96b34c;
+  --ef-info: #4fbffb;
+  --ef-critical: #c33e33; /* the one and only red */
+  --ef-critical-text-dark: #f0786c;
+  --ef-critical-tint: rgba(195, 62, 51, 0.18);
+  --ef-disabled: #5a5a57;
+
+  /* ── Type ── */
+  --ef-font-cjk: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", sans-serif;
+  --ef-font-latin: "Barlow Semi Condensed", "DIN Alternate", var(--ef-font-cjk);
+  --ef-font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --ef-fs-micro: 10px;
+  --ef-fs-caption: 12px;
+  --ef-fs-body: 14px;
+  --ef-fs-title: 18px;
+  --ef-fs-heading: 24px;
+  --ef-fs-hero: 48px;
+  --ef-fs-index: 72px;
+  --ef-fw-regular: 400;
+  --ef-fw-medium: 500;
+  --ef-fw-bold: 700;
+  --ef-tracking-label: 0.12em;
+  --ef-tracking-title: 0.06em;
+
+  /* ── Space (4 px base) ── */
+  --ef-space-1: 4px;
+  --ef-space-2: 8px;
+  --ef-space-3: 12px;
+  --ef-space-4: 16px;
+  --ef-space-6: 24px;
+  --ef-space-8: 32px;
+  --ef-space-12: 48px;
+  --ef-gutter-screen: clamp(16px, 3vw, 56px);
+
+  /* ── Shape: radius carries meaning ── */
+  --ef-radius-none: 0;
+  --ef-radius-panel: 4px; /* panels, slots */
+  --ef-radius-stage: 12px; /* content stage */
+  --ef-radius-pill: 999px; /* actions */
+  --ef-radius-round: 50%; /* nodes, gauges */
+  --ef-border-hair: 1px;
+  --ef-border: 1.5px;
+  --ef-border-strong: 2px;
+  --ef-accent-bar: 3px;
+  --ef-hatch: repeating-linear-gradient(-60deg, currentColor 0 2px, transparent 2px 6px);
+
+  /* ── Depth ── */
+  --ef-shadow-float: 0 16px 48px rgba(0, 0, 0, 0.45);
+  --ef-backdrop-dim: rgba(10, 10, 10, 0.6);
+  --ef-backdrop-blur: 24px;
+
+  /* ── Motion: 200–400 ms, ease-out, never bounce ── */
+  --ef-dur-micro: 200ms;
+  --ef-dur-panel: 280ms;
+  --ef-dur-page: 400ms;
+  --ef-dur-warn-sweep: 280ms;
+  --ef-dur-crit-line: 400ms;
+  --ef-dur-breathe: 2000ms;
+  --ef-scale-press: 0.98;
+  --ef-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ef-ease-linear-flow: linear;
+}
+
+/* ═════════════ ROLE TOKENS — DARK (default) ═════════════ */
+:root {
+  color-scheme: dark;
+  --surface-void: var(--ef-bg-void);
+  --surface-base: var(--ef-bg);
+  --surface-panel: var(--ef-panel);
+  --surface-raised: var(--ef-panel-raised);
+  --surface-side: var(--ef-panel-side);
+  --line: #333330;
+  --line-strong: #4a4a46;
+
+  --text-strong: var(--ef-text-strong);
+  --text: var(--ef-text);
+  --text-muted: var(--ef-text-muted);
+  --text-disabled: var(--ef-disabled);
+
+  /* The one thing to do now (start relay, apply). ≤10 % of any screen. */
+  --action: var(--ef-accent);
+  --on-action: var(--ef-text-on-accent);
+  /* Current selection marker (edge bar, ring). */
+  --selected: var(--ef-accent);
+  /* Secondary capsule actions. */
+  --control: #e5e1e2;
+  --on-control: var(--ef-text-on-light);
+  --control-dark: var(--ef-panel-raised);
+
+  /* Semantic states */
+  --locked: var(--ef-success); /* in sync */
+  --data: var(--ef-info); /* measured series in charts */
+  --warn: var(--ef-accent); /* ≥95 % of a limit: yellow ground + ink text */
+  --on-warn: var(--ef-text-on-accent);
+  --critical: var(--ef-critical); /* over the limit */
+  --critical-text: var(--ef-critical-text-dark);
+  --critical-tint: var(--ef-critical-tint);
+
+  --focus-ring: var(--ef-accent);
+  --texture: rgba(255, 255, 255, 0.04);
+}
+
+/* ═════════════ ROLE TOKENS — LIGHT "paper" ═════════════ */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --surface-void: #dcdcd8;
+    --surface-base: var(--ef-paper-guide);
+    --surface-panel: #f6f6f3;
+    --surface-raised: #ffffff;
+    --surface-side: #dcdcd8;
+    --line: #c4c4be;
+    --line-strong: #a5a59f;
+    --text-strong: #0f0f0f;
+    --text: var(--ef-text-on-light);
+    --text-muted: #55554f;
+    --text-disabled: #9a9a94;
+    --control: #1a1a1a;
+    --on-control: #f6f6f3;
+    --control-dark: #dcdcd8;
+    --locked: #5f8a1c; /* darker for contrast on paper */
+    --data: #0b7fbf;
+    --critical-text: var(--ef-critical);
+    --texture: rgba(0, 0, 0, 0.05);
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --surface-void: #dcdcd8;
+  --surface-base: var(--ef-paper-guide);
+  --surface-panel: #f6f6f3;
+  --surface-raised: #ffffff;
+  --surface-side: #dcdcd8;
+  --line: #c4c4be;
+  --line-strong: #a5a59f;
+  --text-strong: #0f0f0f;
+  --text: var(--ef-text-on-light);
+  --text-muted: #55554f;
+  --text-disabled: #9a9a94;
+  --control: #1a1a1a;
+  --on-control: #f6f6f3;
+  --control-dark: #dcdcd8;
+  --locked: #5f8a1c;
+  --data: #0b7fbf;
+  --critical-text: var(--ef-critical);
+  --texture: rgba(0, 0, 0, 0.05);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ef-dur-micro: 0ms;
+    --ef-dur-panel: 0ms;
+    --ef-dur-page: 0ms;
+    --ef-dur-warn-sweep: 0ms;
+    --ef-dur-crit-line: 0ms;
+  }
+}

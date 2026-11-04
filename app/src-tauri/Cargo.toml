@@ -1,0 +1,22 @@
+[package]
+name = "crossfeed-app"
+description = "Crossfeed — synchronised multi-device audio relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+# `staticlib` for iOS, `cdylib` for Android-style mobile entry, `rlib` for desktop.
+name = "crossfeed_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+crossfeed-core.workspace = true
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

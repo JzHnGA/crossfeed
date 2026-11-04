@@ -1,0 +1,15 @@
+[package]
+name = "crossfeed-cli"
+description = "Crossfeed developer tools: sync simulator (send/receive come with the capture layer)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "crossfeed"
+path = "src/main.rs"
+
+[dependencies]
+crossfeed-core.workspace = true

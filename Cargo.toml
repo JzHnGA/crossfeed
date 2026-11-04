@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/crossfeed-core",
+    "crates/crossfeed-cli",
+    "app/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+authors = ["JzHnGA"]
+rust-version = "1.80"
+
+[workspace.dependencies]
+crossfeed-core = { path = "crates/crossfeed-core" }
+
+# The engine does heavy per-sample DSP; keep tests and dev builds fast enough
+# to run the sync simulator without waiting minutes.
+[profile.test]
+opt-level = 3
+
+[profile.dev.package.crossfeed-core]
+opt-level = 3

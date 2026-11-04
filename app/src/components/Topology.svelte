@@ -1,0 +1,282 @@
+<script lang="ts">
+  // Session stage. Real connections only: sender → each receiver, drawn as
+  // right-angle runs (industrial flow). A link's treatment is that receiver's
+  // measured state: flowing when in sync, yellow near the limit, red beyond.
+  import type { SimDevice } from "../lib/api";
+  import { level, formatUs, SYNC_TOLERANCE_US, type Level } from "../lib/levels";
+  import { t } from "../lib/i18n.svelte";
+  import Readout from "./Readout.svelte";
+
+  interface Props {
+    devices: SimDevice[];
+    selected: number | null;
+    stale: boolean;
+    onselect: (index: number) => void;
+  }
+  let { devices, selected, stale, onselect }: Props = $props();
+
+  let w = $state(800);
+  let h = $state(480);
+
+  const NODE = 22; // receiver node radius
+  let sx = $derived(Math.max(56, w * 0.14));
+  let sy = $derived(h / 2);
+  let rx = $derived(Math.min(w * 0.52, w - 260));
+  let jx = $derived(sx + (rx - sx) * 0.45);
+  let ry = (i: number, n: number) => (h * (i + 1)) / (n + 1);
+
+  function devLevel(d: SimDevice): Level {
+    return level(d.maxErrorUs, SYNC_TOLERANCE_US);
+  }
+
+  function linkPath(i: number, n: number) {
+    const y = ry(i, n);
+    return `M${jx} ${sy} V${y} H${rx - NODE}`;
+  }
+
+  function stateText(d: SimDevice): string {
+    if (d.state !== "locked" && d.state !== "underrun") return t(`state.${d.state}` as const);
+    const lv = devLevel(d);
+    if (lv === "critical") return t("state.out");
+    if (lv === "warn") return t("state.drifting");
+    return d.missingFrames > 0 ? `${t("state.locked")} · ${t("state.underrun")}` : t("state.locked");
+  }
+
+  function onKey(e: KeyboardEvent, i: number) {
+    const n = devices.length;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      e.preventDefault();
+      onselect((i + 1) % n);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      onselect((i - 1 + n) % n);
+    }
+  }
+</script>
+
+<div class="stage" bind:clientWidth={w} bind:clientHeight={h}>
+  <svg width={w} height={h} aria-hidden="true">
+    {#if devices.length}<path d="M{sx + 30} {sy} H{jx}" class="link trunk" />{/if}
+    {#each devices as d, i (d.index)}
+      {@const lv = devLevel(d)}
+      <path d={linkPath(i, devices.length)} class="link base" />
+      <path
+        d={linkPath(i, devices.length)}
+        class="link {stale ? 'stale' : lv}"
+        class:flow={!stale && lv === "normal"}
+        class:sel={selected === i}
+      />
+    {/each}
+  </svg>
+
+  <!-- Sender -->
+  <div class="sender" style:left="{sx}px" style:top="{sy}px">
+    <span class="sender-node" aria-hidden="true"></span>
+    <span class="sender-label">
+      <span class="micro">{t("stage.sender")}</span>
+      <span class="sender-name">this-mac</span>
+    </span>
+  </div>
+
+  {#if devices.length === 0}
+    <div class="empty" style:left="{rx - NODE}px">
+      <p class="empty-title">{t("stage.empty")}</p>
+      <p class="empty-help">{t("stage.emptyHelp")}</p>
+    </div>
+  {/if}
+
+  <div class="receivers" role="radiogroup" aria-label={t("device.title")}>
+    {#each devices as d, i (d.index)}
+      {@const lv = devLevel(d)}
+      {@const err = formatUs(d.meanErrorUs, true)}
+      <button
+        class="rx {lv}"
+        class:sel={selected === i}
+        class:stale
+        style:left="{rx - NODE}px"
+        style:top="{ry(i, devices.length)}px"
+        role="radio"
+        aria-checked={selected === i}
+        tabindex={selected === i || (selected === null && i === 0) ? 0 : -1}
+        onclick={() => onselect(i)}
+        onkeydown={(e) => onKey(e, i)}
+      >
+        <span class="node num">{String(i + 1).padStart(2, "0")}</span>
+        <span class="info">
+          <span class="name mono">{d.name}</span>
+          <span class="meta">
+            <span class="chip">{d.link}</span>
+            <span class="state">{stateText(d)}</span>
+          </span>
+        </span>
+        <span class="err">
+          <Readout value={err.value} unit={err.unit} level={stale ? "normal" : lv} size="md" />
+        </span>
+      </button>
+    {/each}
+  </div>
+
+  {#if selected !== null}
+    <span class="ghost num" aria-hidden="true">{String(selected + 1).padStart(2, "0")}</span>
+  {/if}
+</div>
+
+<style>
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 320px;
+    overflow: hidden;
+  }
+  svg {
+    position: absolute;
+    inset: 0;
+  }
+  .link {
+    fill: none;
+    stroke-width: 2;
+    stroke-linejoin: miter;
+    transition: stroke var(--ef-dur-panel) var(--ef-ease-out);
+  }
+  .link.base { stroke: var(--line); }
+  .link.trunk { stroke: var(--text-muted); stroke-width: 3; }
+  .link.normal { stroke: var(--locked); }
+  .link.warn { stroke: var(--warn); }
+  .link.critical { stroke: var(--critical); stroke-width: 2.5; }
+  .link.stale { stroke: var(--text-muted); stroke-dasharray: 1 5; }
+  .link.sel { stroke-width: 3; }
+  .link.flow {
+    stroke-dasharray: 10 6;
+    animation: flow 900ms var(--ef-ease-linear-flow) infinite;
+  }
+  @keyframes flow {
+    to { stroke-dashoffset: -16; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .link.flow { animation: none; stroke-dasharray: none; }
+  }
+
+  .sender {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--ef-space-2);
+  }
+  .sender-node {
+    width: 60px;
+    height: 60px;
+    background: var(--action);
+    /* square = the device that owns the clock; receivers are round */
+    border-radius: var(--ef-radius-panel);
+    box-shadow: inset 0 0 0 6px var(--surface-base), inset 0 0 0 8px var(--action);
+  }
+  .sender-label {
+    position: absolute;
+    top: calc(100% + 4px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    white-space: nowrap;
+  }
+  .sender-name {
+    font-family: var(--ef-font-mono);
+    font-size: var(--ef-fs-caption);
+    color: var(--text);
+  }
+
+  .receivers { position: absolute; inset: 0; pointer-events: none; }
+  .rx {
+    pointer-events: auto;
+    position: absolute;
+    transform: translateY(-50%);
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--ef-space-3);
+    min-width: 260px;
+    max-width: calc(100% - 16px);
+    padding: var(--ef-space-2) var(--ef-space-3) var(--ef-space-2) 0;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    border-radius: var(--ef-radius-pill);
+    transition: background var(--ef-dur-micro) var(--ef-ease-out), transform var(--ef-dur-micro) var(--ef-ease-out);
+  }
+  .rx:hover { background: var(--texture); }
+  .rx:active { transform: translateY(-50%) scale(var(--ef-scale-press)); }
+  .node {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--ef-radius-round);
+    background: var(--surface-raised);
+    color: var(--text-strong);
+    font-weight: var(--ef-fw-bold);
+    font-size: var(--ef-fs-body);
+    box-shadow: 0 0 0 2px var(--line-strong);
+    transition: box-shadow var(--ef-dur-micro) var(--ef-ease-out);
+  }
+  .rx.normal .node { box-shadow: 0 0 0 2px var(--locked); }
+  .rx.warn .node { box-shadow: 0 0 0 2px var(--warn); }
+  .rx.critical .node { box-shadow: 0 0 0 2px var(--critical); }
+  .rx.stale .node { box-shadow: 0 0 0 2px var(--line-strong); }
+  /* Selection = inversion + yellow ring, not a glow */
+  .rx.sel .node {
+    background: var(--text-strong);
+    color: var(--surface-base);
+    box-shadow: 0 0 0 2px var(--surface-base), 0 0 0 5px var(--selected);
+  }
+  .info { display: flex; flex-direction: column; min-width: 0; }
+  .name {
+    font-size: var(--ef-fs-body);
+    color: var(--text-strong);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .meta { display: flex; gap: var(--ef-space-2); align-items: center; font-size: var(--ef-fs-caption); color: var(--text-muted); }
+  .chip {
+    padding: 0 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--ef-radius-pill);
+    font-size: var(--ef-fs-micro);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .rx.critical .state { color: var(--critical-text); }
+  .err { padding-left: var(--ef-space-2); }
+
+  .empty {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    max-width: 320px;
+  }
+  .empty-title { margin: 0 0 4px; color: var(--text-strong); font-size: var(--ef-fs-title); font-weight: 600; }
+  .empty-help { margin: 0; color: var(--text-muted); }
+
+  .ghost {
+    position: absolute;
+    right: var(--ef-space-4);
+    bottom: -0.18em;
+    font-family: var(--ef-font-latin);
+    font-size: 180px;
+    font-weight: var(--ef-fw-bold);
+    line-height: 1;
+    color: transparent;
+    -webkit-text-stroke: 1px var(--line);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  @media (max-width: 640px) {
+    .rx { min-width: 0; }
+    .err { display: none; }
+    .ghost { font-size: 120px; }
+  }
+</style>
