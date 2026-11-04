@@ -58,6 +58,7 @@ impl Rx {
         }
     }
 }
+use crate::loss::{LossStats, LossTracker};
 use crate::rng::Rng;
 use crate::sender::Sender;
 
@@ -69,15 +70,20 @@ pub struct NetConfig {
     pub spike_probability: f64,
     pub spike_max_ms: f64,
     pub loss: f64,
+    /// Average number of link outages per second (Wi-Fi radio dozing or
+    /// roaming); every packet in either direction is lost during one.
+    pub burst_rate_hz: f64,
+    /// Mean outage length (exponentially distributed).
+    pub burst_mean_ms: f64,
 }
 
 impl NetConfig {
     pub fn wired() -> Self {
-        Self { base_delay_ms: 0.4, jitter_ms: 0.15, spike_probability: 0.0, spike_max_ms: 0.0, loss: 0.0 }
+        Self { base_delay_ms: 0.4, jitter_ms: 0.15, spike_probability: 0.0, spike_max_ms: 0.0, loss: 0.0, burst_rate_hz: 0.0, burst_mean_ms: 0.0 }
     }
 
     pub fn wifi() -> Self {
-        Self { base_delay_ms: 2.0, jitter_ms: 2.5, spike_probability: 0.01, spike_max_ms: 40.0, loss: 0.0 }
+        Self { base_delay_ms: 2.0, jitter_ms: 2.5, spike_probability: 0.01, spike_max_ms: 40.0, loss: 0.0, burst_rate_hz: 0.0, burst_mean_ms: 0.0 }
     }
 
     fn sample(&self, rng: &mut Rng) -> Option<f64> {
@@ -126,6 +132,8 @@ pub struct SimConfig {
     pub receivers: Vec<DeviceConfig>,
     /// Run receivers through [`crate::rt::split`] instead of [`Receiver`].
     pub threaded: bool,
+    /// Receivers NACK lost packets and the sender retransmits them.
+    pub recovery: bool,
 }
 
 impl SimConfig {
@@ -144,6 +152,7 @@ impl SimConfig {
             capture_period_frames: 480,
             capture_timestamp_jitter_us: 20.0,
             threaded: false,
+            recovery: false,
             clock_exchange_interval_ms: 25.0,
             receivers: vec![
                 DeviceConfig {
@@ -206,6 +215,7 @@ pub struct DeviceReport {
     pub true_drift_ppm: f64,
     pub estimated_drift_ppm: f64,
     pub stats: crate::receiver::ReceiverStats,
+    pub loss: LossStats,
     /// (seconds, true error µs) for every measured window, warm-up included.
     pub series: Vec<(f64, f64)>,
     /// True error measured on the snapshot window alone (µs, positive = early).
@@ -370,6 +380,7 @@ pub fn estimate_shift(u: &[f64], y: &[f64], guess: Option<f64>) -> Option<f64> {
 enum Event {
     Capture { k: u64 },
     Deliver { r: usize, bytes: Rc<Vec<u8>> },
+    NackAtSender { r: usize, seqs: Vec<u32> },
     PingSend { r: usize },
     PingAtSender { r: usize, t1: i64 },
     PongAtReceiver { r: usize, t1: i64, t2: i64, t3: i64 },
@@ -409,6 +420,38 @@ struct SimDevice {
     buf: Vec<f32>,
     /// (true time ns, stream time s, output sample) inside the snapshot window.
     snap: Vec<(f64, f64, f64)>,
+    tracker: LossTracker,
+    next_outage: f64,
+    outage_end: f64,
+    /// Separate stream so outages fall at the same times whether or not
+    /// recovery traffic consumes random numbers (fair A/B comparisons).
+    outage_rng: Rng,
+}
+
+impl SimDevice {
+    /// One trip over this device's link at true time `t`: delay in ns, or
+    /// `None` if the packet is lost.
+    fn link(&mut self, t: f64, rng: &mut Rng) -> Option<f64> {
+        let n = &self.cfg.net;
+        if n.burst_rate_hz > 0.0 && t >= self.next_outage {
+            self.outage_end = self.next_outage + self.outage_rng.exp(n.burst_mean_ms * 1e6);
+            self.next_outage = self.outage_end + self.outage_rng.exp(1e9 / n.burst_rate_hz);
+        }
+        if t < self.outage_end {
+            return None;
+        }
+        n.sample(rng)
+    }
+
+    fn nacks(&mut self, r: usize, t: f64, rng: &mut Rng, q: &mut Queue) {
+        let mut seqs = Vec::new();
+        self.tracker.due(self.clock.local(t) as i64, &mut seqs);
+        if !seqs.is_empty() {
+            if let Some(delay) = self.link(t, rng) {
+                q.push(t + delay, Event::NackAtSender { r, seqs });
+            }
+        }
+    }
 }
 
 const SNAP_PRE_S: f64 = 0.008;
@@ -453,12 +496,24 @@ pub fn run(cfg: &SimConfig) -> SimReport {
                 shifts: Vec::new(),
                 buf: vec![0.0; d.period_frames * ch],
                 snap: Vec::new(),
+                tracker: LossTracker::new(target_delay_ns - 20_000_000),
+                next_outage: f64::INFINITY,
+                outage_end: 0.0,
+                outage_rng: Rng::new(cfg.seed ^ (0x5EED_0000 + r as u64)),
             }
         })
         .collect();
     q.push(sender_clock.true_at(capture_start_local + cfg.capture_period_frames as f64 * 1e9 / rate), Event::Capture { k: 0 });
 
+    for d in devices.iter_mut() {
+        if d.cfg.net.burst_rate_hz > 0.0 {
+            d.next_outage = d.outage_rng.exp(1e9 / d.cfg.net.burst_rate_hz);
+        }
+    }
     let end_ns = cfg.duration_s * 1e9;
+    // Sender's retransmission history, indexed by seq.
+    const HISTORY: usize = 1024;
+    let mut history: Vec<Option<(u32, Rc<Vec<u8>>)>> = vec![None; HISTORY];
     // Snapshot: the last burst whose window ends ≥ 0.5 s before the end.
     let u_of = |tau: f64| (sender_clock.local(tau) - target_delay_ns as f64 - capture_start_local) / 1e9;
     let onset_u = ((u_of(end_ns - 0.5e9) - SNAP_POST_S) / BEAT_S).floor() * BEAT_S;
@@ -489,8 +544,9 @@ pub fn run(cfg: &SimConfig) -> SimReport {
                 for pkt in &packets {
                     Message::Audio(pkt.clone()).encode(&mut wire);
                     let bytes = Rc::new(wire.clone());
-                    for (r, d) in devices.iter().enumerate() {
-                        if let Some(delay) = d.cfg.net.sample(&mut rng) {
+                    history[pkt.seq as usize % HISTORY] = Some((pkt.seq, bytes.clone()));
+                    for (r, d) in devices.iter_mut().enumerate() {
+                        if let Some(delay) = d.link(t, &mut rng) {
                             q.push(t + delay, Event::Deliver { r, bytes: bytes.clone() });
                         }
                     }
@@ -500,14 +556,33 @@ pub fn run(cfg: &SimConfig) -> SimReport {
             }
             Event::Deliver { r, bytes } => {
                 if let Ok(Message::Audio(p)) = Message::decode(&bytes) {
-                    devices[r].rx.on_audio(&p);
+                    let d = &mut devices[r];
+                    d.rx.on_audio(&p);
+                    if cfg.recovery {
+                        d.tracker.on_packet(p.seq, d.clock.local(t) as i64);
+                        d.nacks(r, t, &mut rng, &mut q);
+                    }
+                }
+            }
+            Event::NackAtSender { r, seqs } => {
+                for s in seqs {
+                    if let Some((seq, bytes)) = &history[s as usize % HISTORY] {
+                        if *seq == s {
+                            if let Some(delay) = devices[r].link(t, &mut rng) {
+                                q.push(t + delay, Event::Deliver { r, bytes: bytes.clone() });
+                            }
+                        }
+                    }
                 }
             }
             Event::PingSend { r } => {
                 let d = &mut devices[r];
                 let t1 = d.clock.local(t).round() as i64;
                 d.ping_id += 1;
-                if let Some(delay) = d.cfg.net.sample(&mut rng) {
+                if cfg.recovery {
+                    d.nacks(r, t, &mut rng, &mut q);
+                }
+                if let Some(delay) = d.link(t, &mut rng) {
                     q.push(t + delay, Event::PingAtSender { r, t1 });
                 }
                 q.push(t + cfg.clock_exchange_interval_ms * 1e6, Event::PingSend { r });
@@ -516,7 +591,7 @@ pub fn run(cfg: &SimConfig) -> SimReport {
                 let proc_ns = 20_000.0 + rng.exp(10_000.0);
                 let t2 = sender_clock.local(t).round() as i64;
                 let t3 = sender_clock.local(t + proc_ns).round() as i64;
-                if let Some(delay) = devices[r].cfg.net.sample(&mut rng) {
+                if let Some(delay) = devices[r].link(t, &mut rng) {
                     q.push(t + proc_ns + delay, Event::PongAtReceiver { r, t1, t2, t3 });
                 }
             }
@@ -581,6 +656,7 @@ pub fn run(cfg: &SimConfig) -> SimReport {
                 true_drift_ppm: (sender_clock.rate / d.clock.rate - 1.0) * 1e6,
                 estimated_drift_ppm: stats.clock.drift_ppm,
                 stats,
+                loss: d.tracker.stats(),
                 series: d.shifts.iter().map(|&(w, v)| (w as f64 * WINDOW_NS / 1e9, v)).collect(),
                 snapshot_error_us: {
                     let u: Vec<f64> = d.snap.iter().map(|s| s.1).collect();
@@ -693,6 +769,26 @@ mod tests {
             assert_eq!(x.series, y.series);
             assert_eq!(x.stats.missing_frames, y.stats.missing_frames);
         }
+    }
+
+    /// Wi-Fi-style outages (every ~2 s, mean 40 ms) are recovered by NACK
+    /// retransmission: almost no audible loss, no re-seeks, sync unchanged.
+    #[test]
+    fn nack_recovers_burst_loss() {
+        let mut cfg = SimConfig::two_room_default();
+        cfg.duration_s = 40.0;
+        cfg.receivers[1].net.burst_rate_hz = 0.5;
+        cfg.receivers[1].net.burst_mean_ms = 40.0;
+        let lossy = run(&cfg);
+        cfg.recovery = true;
+        let fixed = run(&cfg);
+        let (a, b) = (&lossy.devices[1], &fixed.devices[1]);
+        println!("without recovery: {} frames missing\nwith recovery: {} missing, {:?}\n{fixed}", a.stats.missing_frames, b.stats.missing_frames, b.loss);
+        assert!(a.stats.missing_frames > 5_000, "test needs real outages");
+        assert!(b.stats.missing_frames * 20 < a.stats.missing_frames, "recovery must remove ≥95 % of loss");
+        assert!(b.loss.recovered > 0);
+        assert_eq!(b.stats.resyncs, 0);
+        assert!(b.error.max_abs_us < 100.0, "{fixed}");
     }
 
     /// The snapshot shows the hidden 3 ms as a real shift of the emitted audio.

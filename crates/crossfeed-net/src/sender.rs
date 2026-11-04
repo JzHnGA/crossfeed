@@ -45,8 +45,16 @@ struct Peer {
     report: Option<Report>,
 }
 
+/// Recently sent datagrams, for retransmission (~5 s at 5 ms packets).
+const HISTORY: usize = 1024;
+
+/// Ring of `(seq, datagram)` indexed by `seq % HISTORY`.
+type History = Vec<Option<(u32, Vec<u8>)>>;
+
 struct Shared {
     stop: AtomicBool,
+    history: Mutex<History>,
+    retransmits: std::sync::atomic::AtomicU64,
     peers: Mutex<HashMap<SocketAddr, Peer>>,
     target_delay_ns: AtomicI64,
 }
@@ -69,6 +77,8 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     let channels = capture.channels as u8;
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
+        history: Mutex::new(vec![None; HISTORY]),
+        retransmits: std::sync::atomic::AtomicU64::new(0),
         peers: Mutex::new(HashMap::new()),
         target_delay_ns: AtomicI64::new(opts.target_delay_ns),
     });
@@ -133,6 +143,17 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                             eprintln!("+ receiver {from}");
                         }
                     }
+                    Ok(Message::Nack { seqs, .. }) => {
+                        let h = shared.history.lock().unwrap();
+                        for s in seqs {
+                            if let Some((seq, bytes)) = &h[s as usize % HISTORY] {
+                                if *seq == s {
+                                    let _ = socket.send_to(bytes, from);
+                                    shared.retransmits.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
                     Ok(Message::Leave)
                         if shared.peers.lock().unwrap().remove(&from).is_some() => {
                             eprintln!("- receiver {from} (left)");
@@ -176,6 +197,18 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                     for t in &targets {
                         let _ = socket.send_to(&wire, t);
                     }
+                    {
+                        let mut h = shared.history.lock().unwrap();
+                        let slot = &mut h[p.seq as usize % HISTORY];
+                        match slot {
+                            Some((seq, bytes)) => {
+                                *seq = p.seq;
+                                bytes.clear();
+                                bytes.extend_from_slice(&wire);
+                            }
+                            None => *slot = Some((p.seq, wire.clone())),
+                        }
+                    }
                     if let Some(n) = &local_net {
                         n.lock().unwrap().on_audio(p);
                     }
@@ -210,6 +243,11 @@ impl SenderHandle {
             .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
+    }
+
+    /// Packets resent in answer to NACKs.
+    pub fn retransmits(&self) -> u64 {
+        self.shared.retransmits.load(Ordering::Relaxed)
     }
 
     /// Device the sender's own in-sync copy plays on.

@@ -92,7 +92,7 @@ fn rooms() -> Vec<(DeviceConfig, &'static str)> {
     bt.name = "living-room-bt".into();
     bt.clock_offset_s = 4_321.0;
     bt.clock_ppm = -17.0;
-    bt.net = NetConfig { base_delay_ms: 1.5, jitter_ms: 1.5, spike_probability: 0.005, spike_max_ms: 25.0, loss: 0.002 };
+    bt.net = NetConfig { base_delay_ms: 1.5, jitter_ms: 1.5, spike_probability: 0.005, spike_max_ms: 25.0, loss: 0.002, ..NetConfig::wifi() };
     bt.output_rate = 48_000;
     bt.period_frames = 480;
     bt.output_latency_ms = 32.0;

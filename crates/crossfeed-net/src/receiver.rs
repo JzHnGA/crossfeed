@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossfeed_audio::{now_ns, open_output, Output, Route};
+use crossfeed_core::loss::{LossStats, LossTracker};
 use crossfeed_core::packet::{Message, Report};
 use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ClockSample, ReceiverConfig, ReceiverStats, SyncState};
@@ -23,11 +24,17 @@ pub struct ReceiverOptions {
     pub advertise: bool,
     /// Linear output gain (0 = silent, for unattended tests).
     pub gain: f32,
+    /// Testing: pretend the network is down for `.1` out of every `.0`
+    /// (all inbound datagrams dropped), to exercise loss recovery.
+    pub test_outage: Option<(Duration, Duration)>,
+    /// Ask the sender to resend lost packets (on by default).
+    pub recovery: bool,
 }
 
 pub struct ReceiverHandle {
     stop: Arc<AtomicBool>,
     net: Arc<Mutex<NetSide>>,
+    loss: Arc<Mutex<LossTracker>>,
     threads: Vec<JoinHandle<()>>,
     socket: UdpSocket,
     sender: SocketAddr,
@@ -87,23 +94,49 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         }
     })?;
     let net = Arc::new(Mutex::new(net));
+    // Lost packets stay playable for about the shared delay; stop asking
+    // 20 ms before they would be due.
+    let loss = Arc::new(Mutex::new(LossTracker::new(delay - 20_000_000)));
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
 
     // Inbound: audio, clock replies, welcome updates.
     {
         let socket = socket.try_clone()?;
-        let (net, stop, sender) = (net.clone(), stop.clone(), opts.sender);
+        let (net, loss, stop, sender) = (net.clone(), loss.clone(), stop.clone(), opts.sender);
+        let (test_outage, recovery) = (opts.test_outage, opts.recovery);
         threads.push(std::thread::Builder::new().name("cf-recv-in".into()).spawn(move || {
             let mut buf = [0u8; 2048];
+            let mut seqs = Vec::new();
+            let mut out = Vec::with_capacity(300);
+            let started = now_ns();
             while !stop.load(Ordering::Relaxed) {
                 let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
                 let t4 = now_ns();
                 if from != sender {
                     continue;
                 }
+                if let Some((every, len)) = test_outage {
+                    if (t4 - started) % (every.as_nanos() as i64) < (len.as_nanos() as i64) {
+                        continue;
+                    }
+                }
                 match Message::decode(&buf[..n]) {
-                    Ok(Message::Audio(p)) => net.lock().unwrap().on_audio(&p),
+                    Ok(Message::Audio(p)) => {
+                        net.lock().unwrap().on_audio(&p);
+                        // Ask for any gap right away; retries happen in the
+                        // outbound loop.
+                        seqs.clear();
+                        {
+                            let mut l = loss.lock().unwrap();
+                            l.on_packet(p.seq, t4);
+                            l.due(t4, &mut seqs);
+                        }
+                        if recovery && !seqs.is_empty() {
+                            Message::Nack { session, seqs: seqs.clone() }.encode(&mut out);
+                            let _ = socket.send_to(&out, sender);
+                        }
+                    }
                     Ok(Message::ClockResponse { t1, t2, t3, .. }) => {
                         net.lock().unwrap().on_clock_sample(ClockSample { t1, t2, t3, t4 })
                     }
@@ -117,16 +150,24 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     // Outbound: clock requests, keepalive, reports.
     {
         let socket = socket.try_clone()?;
-        let (net, stop, sender, name) = (net.clone(), stop.clone(), opts.sender, opts.name.clone());
+        let (net, loss, stop, sender, name) = (net.clone(), loss.clone(), stop.clone(), opts.sender, opts.name.clone());
+        let recovery = opts.recovery;
         let user_offset_ms = opts.user_offset_ns as f32 / 1e6;
         threads.push(std::thread::Builder::new().name("cf-recv-out".into()).spawn(move || {
             let mut out = Vec::with_capacity(128);
             let mut id = 0u32;
+            let mut seqs = Vec::new();
             let (mut last_sub, mut last_report) = (Instant::now(), Instant::now());
             while !stop.load(Ordering::Relaxed) {
                 id = id.wrapping_add(1);
                 Message::ClockRequest { session, id, t1: now_ns() }.encode(&mut out);
                 let _ = socket.send_to(&out, sender);
+                seqs.clear();
+                loss.lock().unwrap().due(now_ns(), &mut seqs);
+                if recovery && !seqs.is_empty() {
+                    Message::Nack { session, seqs: seqs.clone() }.encode(&mut out);
+                    let _ = socket.send_to(&out, sender);
+                }
                 if last_sub.elapsed() >= SUBSCRIBE_INTERVAL {
                     last_sub = Instant::now();
                     Message::Subscribe { name: name.clone() }.encode(&mut out);
@@ -135,7 +176,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                 if last_report.elapsed() >= REPORT_INTERVAL {
                     last_report = Instant::now();
                     let s = net.lock().unwrap().stats();
-                    let report = to_report(&s, user_offset_ms);
+                    let report = to_report(&s, &loss.lock().unwrap().stats(), user_offset_ms);
                     Message::Report { session, report }.encode(&mut out);
                     let _ = socket.send_to(&out, sender);
                 }
@@ -145,10 +186,10 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, threads, socket, sender: opts.sender, _output: output, _advert: advert, output_name, output_rate, session })
+    Ok(ReceiverHandle { stop, net, loss, threads, socket, sender: opts.sender, _output: output, _advert: advert, output_name, output_rate, session })
 }
 
-pub fn to_report(s: &ReceiverStats, user_offset_ms: f32) -> Report {
+pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
     Report {
         sync_error_us: s.sync_error_us as f32,
         correction_ppm: s.correction_ppm as f32,
@@ -169,12 +210,18 @@ pub fn to_report(s: &ReceiverStats, user_offset_ms: f32) -> Report {
             SyncState::Locked => 3,
             SyncState::Underrun => 4,
         },
+        recovered: l.recovered,
+        abandoned: l.abandoned,
     }
 }
 
 impl ReceiverHandle {
     pub fn stats(&self) -> ReceiverStats {
         self.net.lock().unwrap().stats()
+    }
+
+    pub fn loss_stats(&self) -> LossStats {
+        self.loss.lock().unwrap().stats()
     }
 
     pub fn set_user_offset_ns(&self, ns: i64) {

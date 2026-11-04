@@ -22,6 +22,7 @@
 pub mod clock;
 pub mod fit;
 pub mod jitter;
+pub mod loss;
 pub mod packet;
 pub mod receiver;
 pub mod resample;

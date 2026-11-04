@@ -27,7 +27,7 @@ pub fn run(a: &Args) -> R {
     use crossfeed_net::{start_sender, SenderOptions};
 
     let seconds = a.num("seconds", 20.0);
-    let delay_ms = a.num("delay", 150.0);
+    let delay_ms = a.num("delay", 200.0);
     let offset_right = a.num("offset-right", 0.0);
     let warmup = 6.0f64;
 

@@ -118,7 +118,7 @@ pub fn send(a: &Args) -> R {
         SenderOptions {
             name: name.clone(),
             port: a.num("port", DEFAULT_PORT as f64) as u16,
-            target_delay_ns: (a.num("delay", 150.0) * 1e6) as i64,
+            target_delay_ns: (a.num("delay", 200.0) * 1e6) as i64,
             local_output: local,
             local_offset_ns: (a.num("local-offset", 0.0) * 1e6) as i64,
             local_gain: if a.has("mute") { 0.0 } else { 1.0 },
@@ -132,7 +132,7 @@ pub fn send(a: &Args) -> R {
     }
     run_loop(a, |t| {
         let peers = handle.peers();
-        print!("[{t:>5.0}s] {} receiver(s)", peers.len());
+        print!("[{t:>5.0}s] {} receiver(s)  resent {}", peers.len(), handle.retransmits());
         if let Some(s) = handle.local_stats() {
             print!("  local: {}", state_str(s.state));
         }
@@ -144,8 +144,8 @@ pub fn send(a: &Args) -> R {
         for p in peers {
             match p.report {
                 Some(r) => println!(
-                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  lost {}  resync {}",
-                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.missing_frames, r.resyncs
+                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  recovered {}  gaps {}  lost {}  resync {}",
+                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.recovered, r.abandoned, r.missing_frames, r.resyncs
                 ),
                 None => println!("        {:<24} (no report yet)", p.name),
             }
@@ -189,8 +189,15 @@ pub fn receive(a: &Args) -> R {
         user_offset_ns: (a.num("offset", 0.0) * 1e6) as i64,
         advertise: !a.has("no-advertise"),
         gain: if a.has("mute") { 0.0 } else { 1.0 },
+        test_outage: a.str("test-outage-ms").map(|_| {
+            (Duration::from_secs_f64(a.num("test-outage-every", 2.0)), Duration::from_secs_f64(a.num("test-outage-ms", 0.0) / 1e3))
+        }),
+        recovery: !a.has("no-recovery"),
     })?;
     println!("receiving from {sender} · session {:08x} · output {} @ {} Hz", h.session, h.output_name, h.output_rate);
-    run_loop(a, |t| println!("[{t:>5.0}s] {}", line(&h.stats())));
+    run_loop(a, |t| {
+        let l = h.loss_stats();
+        println!("[{t:>5.0}s] {}  recovered {} gaps {}", line(&h.stats()), l.recovered, l.abandoned)
+    });
     Ok(())
 }

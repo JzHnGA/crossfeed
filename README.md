@@ -34,7 +34,13 @@ docs/design             The UI style guide this app follows
    frame should be leaving the speaker at that buffer's presentation time, and
    steers its read rate (≤1000 ppm, band-limited sinc interpolation) to match.
    No dropped or repeated samples; large errors re-seek with a fade.
-4. **Manual offset** — per-device trim in 0.1 ms steps cancels latency a device
+4. **Loss recovery** — Wi-Fi drops packets in bursts (radio power-saving,
+   roaming). Receivers spot sequence gaps and NACK exactly the missing
+   packets; the sender resends them from a 5 s history. The shared delay
+   (default 200 ms) is ~50× a LAN round trip, so packets are re-requested
+   until they arrive or their play time passes. Outages shorter than the
+   delay are fully recovered; longer ones are partly recovered.
+5. **Manual offset** — per-device trim in 0.1 ms steps cancels latency a device
    does not report (Bluetooth, AV receivers). Mic calibration comes in milestone 5.
 
 ## Measured accuracy (simulator)
@@ -52,8 +58,9 @@ receiver (2.5 ms mean jitter, spikes to 40 ms), drifts −38 / +61 ppm:
 Requirement enforced by tests: every device within **100 µs** of the shared schedule.
 
 ```sh
-cargo test -p crossfeed-core          # 24 tests incl. the sync simulator
+cargo test -p crossfeed-core          # 28 tests incl. the sync simulator
 cargo run --release -p crossfeed-cli -- sim --seed 3 --jitter 5 --loss 0.01
+cargo run --release -p crossfeed-cli -- sim --burst-rate 0.5 --burst-ms 100 --recovery --delay 200
 ```
 
 ## Measured accuracy (real hardware)
@@ -72,7 +79,20 @@ ideal schedule. MacBook Pro speakers, macOS 27.2:
 | `crossfeed probe` | cpal timestamps share `now_ns()`'s clock, 0.8 µs rms jitter |
 
 This isolates the engine, transport and scheduler on real audio hardware over
-the loopback interface. Cross-machine numbers (Wi-Fi, Windows) come next.
+the loopback interface.
+
+**Loss recovery** (receiver drops all traffic for N ms every 2 s, 20 s run,
+real sockets, 200 ms delay):
+
+| outage | lost frames without recovery | with recovery |
+|---|---|---|
+| 80 ms | 30,720 | **0** |
+| 150 ms | 57,600 | **0** |
+| 250 ms (> delay) | 96,000 | 33,221 (318 packets resent, 131 too late) |
+
+First Mac ↔ Windows test over Wi-Fi (before recovery): locked in ~3 s both
+ways, engine-estimated error mostly within ±40 µs; dropouts came from Wi-Fi
+bursts of up to ~280 ms. If a network has outages that long, use `--delay 350`. Cross-machine numbers (Wi-Fi, Windows) come next.
 
 ## Using the CLI
 
@@ -86,6 +106,7 @@ $B send --source tone           # test signal instead of system audio
 $B devices                      # who is on the network
 $B receive                      # join the only sender (or --sender NAME / IP:PORT)
 $B receive --offset -4.2        # manual trim in ms (positive = later)
+$B receive --test-outage-ms 150 # simulate Wi-Fi outages to see recovery work
 $B measure                      # silent end-to-end sync test (macOS)
 ```
 

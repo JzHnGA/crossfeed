@@ -14,17 +14,19 @@ const USAGE: &str = "\
 crossfeed <command> [options]
 
   devices  [--wait S]                       list Crossfeed devices on the network
-  send     [--source tone|system] [--delay MS] [--port N] [--no-local]
+  send     [--source tone|system] [--delay MS (200)] [--port N] [--no-local]
            [--output NAME] [--local-offset MS] [--name NAME]
                                             capture and stream; plays locally in sync
   receive  [--sender NAME|IP:PORT] [--output NAME] [--offset MS]
-           [--route stereo|left|right] [--name NAME]
+           [--route stereo|left|right] [--name NAME] [--no-recovery]
+           [--test-outage-ms MS --test-outage-every S]   simulate Wi-Fi outages
                                             play a sender's stream in sync
   outputs                                   list output devices
   doctor                                    check this machine can send (VB-Cable on Windows)
   measure  [--seconds S] [--offset-right MS]  silent end-to-end sync test on this Mac
   probe    [--output NAME]                  check output timestamp quality
   sim      [--seed N] [--duration S] [--delay MS] [--loss P] [--jitter MS]
+           [--burst-rate HZ] [--burst-ms MS] [--recovery]
                                             run the sync simulator
 
 Common: --seconds N (stop after N s), --mute (run silently, for tests)
@@ -99,9 +101,17 @@ fn sim(a: &Args) {
     cfg.target_delay_ms = a.num("delay", cfg.target_delay_ms);
     cfg.receivers[1].net.loss = a.num("loss", 0.0);
     cfg.receivers[1].net.jitter_ms = a.num("jitter", cfg.receivers[1].net.jitter_ms);
+    cfg.receivers[1].net.burst_rate_hz = a.num("burst-rate", 0.0);
+    cfg.receivers[1].net.burst_mean_ms = a.num("burst-ms", 40.0);
+    cfg.recovery = a.has("recovery");
     cfg.warmup_s = cfg.warmup_s.min(cfg.duration_s / 2.0);
     let started = std::time::Instant::now();
     let report = run(&cfg);
     print!("{report}");
+    for d in &report.devices {
+        if d.loss.missing > 0 {
+            println!("{}: {} packets lost, {} recovered, {} abandoned", d.name, d.loss.missing, d.loss.recovered, d.loss.abandoned);
+        }
+    }
     eprintln!("simulated {:.0} s in {:.2} s", cfg.duration_s, started.elapsed().as_secs_f64());
 }

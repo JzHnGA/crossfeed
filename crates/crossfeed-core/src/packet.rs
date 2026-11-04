@@ -1,4 +1,4 @@
-//! Crossfeed UDP wire format (version 2). All integers little-endian.
+//! Crossfeed UDP wire format (version 3). All integers little-endian.
 //!
 //! ```text
 //! common    magic "CF" (2) | version u8 | kind u8 | session u32
@@ -10,6 +10,7 @@
 //! welcome   sample_rate u32 | channels u8 | target_delay_ns i64   sender → receiver
 //! leave     (empty)                                       receiver → sender
 //! report    see [`Report`]                                receiver → sender, 5 Hz
+//! nack      count u8 | seq u32 × count (≤ 64)              receiver → sender: resend these
 //! ```
 //!
 //! Subscribe doubles as the keepalive; a sender drops receivers it has not
@@ -23,7 +24,7 @@
 use std::fmt;
 
 pub const MAGIC: [u8; 2] = *b"CF";
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 pub const COMMON_LEN: usize = 8;
 pub const AUDIO_HEADER_LEN: usize = COMMON_LEN + 28;
 /// Keep datagrams under a 1500-byte Ethernet MTU (minus IP/UDP headers).
@@ -36,7 +37,8 @@ const KIND_SUBSCRIBE: u8 = 4;
 const KIND_WELCOME: u8 = 5;
 const KIND_LEAVE: u8 = 6;
 const KIND_REPORT: u8 = 7;
-const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1;
+const KIND_NACK: u8 = 8;
+const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1 + 8 * 2;
 
 /// Receiver health, sent back to the sender for its diagnostics view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -55,6 +57,10 @@ pub struct Report {
     pub resyncs: u32,
     /// [`crate::SyncState`] as u8.
     pub state: u8,
+    /// Lost packets recovered by retransmission.
+    pub recovered: u64,
+    /// Lost packets that could not be recovered in time.
+    pub abandoned: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +117,7 @@ pub enum Message {
     Welcome { session: u32, sample_rate: u32, channels: u8, target_delay_ns: i64 },
     Leave,
     Report { session: u32, report: Report },
+    Nack { session: u32, seqs: Vec<u32> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,6 +234,16 @@ impl Message {
                 }
                 out.extend_from_slice(&r.resyncs.to_le_bytes());
                 out.push(r.state);
+                out.extend_from_slice(&r.recovered.to_le_bytes());
+                out.extend_from_slice(&r.abandoned.to_le_bytes());
+            }
+            Message::Nack { session, seqs } => {
+                put_common(out, KIND_NACK, *session);
+                let n = seqs.len().min(crate::loss::MAX_NACK);
+                out.push(n as u8);
+                for s in &seqs[..n] {
+                    out.extend_from_slice(&s.to_le_bytes());
+                }
             }
         }
     }
@@ -339,8 +356,15 @@ impl Message {
                         missing_frames: u(3),
                         resyncs: u32_at(buf, 68),
                         state: buf[72],
+                        recovered: u64_at(buf, 73),
+                        abandoned: u64_at(buf, 81),
                     },
                 })
+            }
+            KIND_NACK => {
+                let n = *buf.get(8).ok_or(DecodeError::TooShort)? as usize;
+                let body = buf.get(9..9 + 4 * n).ok_or(DecodeError::TooShort)?;
+                Ok(Message::Nack { session, seqs: body.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect() })
             }
             k => Err(DecodeError::UnknownKind(k)),
         }
@@ -423,8 +447,11 @@ mod tests {
                     missing_frames: 4,
                     resyncs: 5,
                     state: 3,
+                    recovered: 6,
+                    abandoned: 7,
                 },
             },
+            Message::Nack { session: 7, seqs: vec![1, u32::MAX, 42] },
         ] {
             m.encode(&mut buf);
             assert_eq!(Message::decode(&buf).unwrap(), m);
@@ -433,8 +460,8 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert_eq!(Message::decode(b"XX\x02\x01\0\0\0\0"), Err(DecodeError::BadMagic));
-        assert_eq!(Message::decode(b"CF\x01\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(1)));
+        assert_eq!(Message::decode(b"XX\x03\x01\0\0\0\0"), Err(DecodeError::BadMagic));
+        assert_eq!(Message::decode(b"CF\x02\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(2)));
         assert_eq!(Message::decode(b"CF"), Err(DecodeError::TooShort));
         let mut buf = Vec::new();
         Message::Audio(pkt(Codec::PcmS16)).encode(&mut buf);
