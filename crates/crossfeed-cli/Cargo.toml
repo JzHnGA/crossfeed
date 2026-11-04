@@ -13,3 +13,5 @@ path = "src/main.rs"
 
 [dependencies]
 crossfeed-core.workspace = true
+crossfeed-audio = { path = "../crossfeed-audio" }
+rtrb = "0.4"

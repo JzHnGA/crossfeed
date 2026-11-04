@@ -4,6 +4,8 @@
 //! crossfeed sim [--seed N] [--duration S] [--delay MS] [--loss P] [--jitter MS]
 //! ```
 
+mod probe;
+
 use crossfeed_core::sim::{run, SimConfig};
 
 fn usage() -> ! {
@@ -19,6 +21,14 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("sim") => {}
+        Some("probe") => {
+            let dev = args.next();
+            if let Err(e) = probe::run(dev.as_deref(), 5.0) {
+                eprintln!("probe failed: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         _ => usage(),
     }
     let mut cfg = SimConfig::two_room_default();

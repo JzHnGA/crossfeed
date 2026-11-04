@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/crossfeed-core",
     "crates/crossfeed-cli",
+    "crates/crossfeed-audio",
+    "crates/crossfeed-net",
     "app/src-tauri",
 ]
 

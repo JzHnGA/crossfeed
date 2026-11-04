@@ -26,6 +26,7 @@ use crate::rt::{self, AudioSide, NetSide};
 
 /// Either the single-threaded receiver or the real-time split pair, so the
 /// simulator can prove both produce identical output.
+#[allow(clippy::large_enum_variant)]
 enum Rx {
     Single(Receiver),
     Split(Box<(NetSide, AudioSide)>),

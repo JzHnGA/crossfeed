@@ -1,0 +1,6 @@
+[package]
+name = "crossfeed-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
