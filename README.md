@@ -4,16 +4,20 @@ Synchronised multi-device audio relay for macOS, Windows and iOS: play what one
 device is playing on any number of others, sample-aligned, with manual control
 over each device's timing.
 
-> **Status: milestone 1 of 6.** The sync engine and the desktop UI shell exist.
-> Network transport and system-audio capture do not yet; the app currently drives
-> the real engine against a simulator (simulated clocks, Wi-Fi and Bluetooth).
+> **Status: milestone 2 of 6.** Real devices stream and play in sync from the
+> `crossfeed` CLI (macOS + Windows). The desktop app still shows the simulator;
+> wiring it to live sessions is milestone 3. Milestone-2 traffic is
+> **unencrypted and unauthenticated** — use it on a trusted LAN only.
 
 ## Layout
 
 ```
 crates/crossfeed-core   Sync engine (no I/O): clock sync, wire format, jitter buffer,
                         sinc resampler, drift-correcting playback scheduler, simulator
-crates/crossfeed-cli    `crossfeed sim` — run the simulator from the terminal
+crates/crossfeed-audio  Monotonic clock, cpal playback, system capture
+                        (macOS process tap, Windows WASAPI loopback), test tone
+crates/crossfeed-net    Protocol v2 over UDP, mDNS discovery, sender/receiver sessions
+crates/crossfeed-cli    `crossfeed` — send, receive, devices, doctor, measure, probe, sim
 app/                    Tauri 2 + Svelte 5 UI (macOS / Windows / iOS)
 app/src/design          Design tokens from docs/design/endfield-style-guide.html
 docs/design             The UI style guide this app follows
@@ -48,9 +52,57 @@ receiver (2.5 ms mean jitter, spikes to 40 ms), drifts −38 / +61 ppm:
 Requirement enforced by tests: every device within **100 µs** of the shared schedule.
 
 ```sh
-cargo test -p crossfeed-core          # 19 tests incl. the sync simulator
+cargo test -p crossfeed-core          # 24 tests incl. the sync simulator
 cargo run --release -p crossfeed-cli -- sim --seed 3 --jitter 5 --loss 0.01
 ```
+
+## Measured accuracy (real hardware)
+
+`crossfeed measure` runs two real receivers on one Mac — one on the left
+channel, one on the right of the same output — and records what they hand
+to the device with a Core Audio tap of just those two processes (which also
+mutes them, so the test is silent). Every 50 ms window is fitted against the
+ideal schedule. MacBook Pro speakers, macOS 27.2:
+
+| | result |
+|---|---|
+| left − right (inter-device) | mean +0.5 µs, sd 1.4 µs, max deviation 2.4 µs |
+| each receiver vs schedule | sd 0.8 – 1.4 µs (plus the device's fixed 11.5 ms tap→DAC latency) |
+| `--offset-right 2.5` | measured +2502.5 µs (manual trim accurate to ~3 µs) |
+| `crossfeed probe` | cpal timestamps share `now_ns()`'s clock, 0.8 µs rms jitter |
+
+This isolates the engine, transport and scheduler on real audio hardware over
+the loopback interface. Cross-machine numbers (Wi-Fi, Windows) come next.
+
+## Using the CLI
+
+```sh
+cargo build --release -p crossfeed-cli
+B=target/release/crossfeed
+
+$B doctor                       # can this machine send? (VB-Cable on Windows)
+$B send                         # capture system audio, stream it, play locally in sync
+$B send --source tone           # test signal instead of system audio
+$B devices                      # who is on the network
+$B receive                      # join the only sender (or --sender NAME / IP:PORT)
+$B receive --offset -4.2        # manual trim in ms (positive = later)
+$B measure                      # silent end-to-end sync test (macOS)
+```
+
+**Sender's own speakers.** The sender plays the stream too, through the same
+scheduler with its own clock, so it stays in sync with every receiver.
+
+* **macOS 14.2+**: the process tap mutes the original audio while it captures,
+  and Crossfeed (excluded from the tap) replays it delayed. The first run asks
+  for audio-capture permission.
+* **Windows**: install the free [VB-Cable](https://vb-audio.com/Cable/) and set
+  *CABLE Input* as the default playback device. Apps play into the cable,
+  Crossfeed captures it with WASAPI loopback and plays the delayed copy on your
+  real speakers (auto-selected, or `--output NAME`). `crossfeed doctor` checks this.
+
+**Windows hardware test:** `.\scripts\windows-test.ps1 [-Sender IP:PORT] [-Send]`
+writes `crossfeed-windows-test.txt`. CI builds and tests on macOS and Windows
+and uploads the CLI as an artifact.
 
 ## Running the app
 
@@ -67,7 +119,7 @@ Requires Rust 1.80+, Node 20+, Xcode (macOS/iOS). macOS senders need 14.2+
 ## Roadmap
 
 1. ~~Sync engine + simulator~~ ✔
-2. Capture (macOS process tap, Windows WASAPI loopback), playback, UDP transport, Bonjour discovery
+2. ~~Capture (macOS process tap, Windows WASAPI loopback), playback, UDP transport, mDNS discovery~~ ✔
 3. Desktop app wired to real sessions
 4. iOS receiver (background audio, local-network permission)
 5. Microphone auto-calibration

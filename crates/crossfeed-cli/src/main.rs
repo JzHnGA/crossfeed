@@ -1,7 +1,10 @@
 //! `crossfeed` command-line tool.
 
 mod live;
+mod measure;
 mod probe;
+
+pub type R = Result<(), crossfeed_audio::Error>;
 
 use std::collections::HashMap;
 
@@ -19,6 +22,7 @@ crossfeed <command> [options]
                                             play a sender's stream in sync
   outputs                                   list output devices
   doctor                                    check this machine can send (VB-Cable on Windows)
+  measure  [--seconds S] [--offset-right MS]  silent end-to-end sync test on this Mac
   probe    [--output NAME]                  check output timestamp quality
   sim      [--seed N] [--duration S] [--delay MS] [--loss P] [--jitter MS]
                                             run the sync simulator
@@ -70,6 +74,7 @@ fn main() {
         "receive" => live::receive(&args),
         "outputs" => live::outputs(),
         "doctor" => live::doctor(),
+        "measure" => measure::run(&args),
         "probe" => probe::run(args.str("output").as_deref(), 5.0),
         "sim" => {
             sim(&args);

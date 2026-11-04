@@ -105,16 +105,18 @@ pub struct ToneSource {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     rate: u32,
+    /// Stream time 0 of the tone on [`now_ns`]'s timeline.
+    pub start_ns: i64,
 }
 
 impl ToneSource {
     pub fn start(sample_rate: u32, mut tx: CaptureTx) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
+        let start = now_ns();
         let thread = std::thread::Builder::new()
             .name("crossfeed-tone".into())
             .spawn(move || {
-                let start = now_ns();
                 let mut made: u64 = 0;
                 let mut buf = Vec::with_capacity(sample_rate as usize / 50 * 2);
                 while !s.load(Ordering::Relaxed) {
@@ -134,7 +136,7 @@ impl ToneSource {
                 }
             })
             .expect("spawn tone thread");
-        Self { stop, thread: Some(thread), rate: sample_rate }
+        Self { stop, thread: Some(thread), rate: sample_rate, start_ns: start }
     }
 }
 

@@ -6,7 +6,7 @@ pub mod clock;
 pub mod output;
 pub mod system;
 #[cfg(target_os = "macos")]
-mod mac_tap;
+pub mod mac_tap;
 #[cfg(windows)]
 mod win_loopback;
 

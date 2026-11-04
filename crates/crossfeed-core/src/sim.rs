@@ -323,8 +323,9 @@ fn signal_deriv(t: f64) -> f64 {
         + burst(t).1
 }
 
-/// Estimate shift `d` (seconds) such that `y[k] ≈ signal(u[k] + d)`.
-fn estimate_shift(u: &[f64], y: &[f64], guess: Option<f64>) -> Option<f64> {
+/// Estimate shift `d` (seconds) such that `y[k] ≈ signal(u[k] + d)`;
+/// `None` if the window does not contain the signal.
+pub fn estimate_shift(u: &[f64], y: &[f64], guess: Option<f64>) -> Option<f64> {
     let energy: f64 = y.iter().map(|v| v * v).sum::<f64>() / y.len() as f64;
     if energy < 1e-4 {
         return None;

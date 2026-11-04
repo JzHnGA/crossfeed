@@ -113,6 +113,15 @@ unsafe extern "C-unwind" fn io_proc(
     0
 }
 
+/// Core Audio's object for a process, once it has opened an audio stream.
+pub fn process_object(pid: u32) -> Option<AudioObjectID> {
+    let pid = pid as i32;
+    let id: AudioObjectID = unsafe {
+        get(kAudioObjectSystemObject as AudioObjectID, kAudioHardwarePropertyTranslatePIDToProcessObject, Some(&pid.to_ne_bytes())).ok()?
+    };
+    (id != 0).then_some(id)
+}
+
 pub struct ProcessTap {
     tap: AudioObjectID,
     aggregate: AudioObjectID,
@@ -127,29 +136,37 @@ pub struct ProcessTap {
 unsafe impl Send for ProcessTap {}
 
 impl ProcessTap {
+    /// Tap everything except this process.
     pub fn start() -> Result<(Self, CaptureRx), Error> {
-        unsafe { Self::start_inner() }
+        unsafe { Self::start_inner(None) }
     }
 
-    unsafe fn start_inner() -> Result<(Self, CaptureRx), Error> {
+    /// Tap (and mute) only the given processes. Fails if a process has not
+    /// connected to Core Audio yet; see [`process_object`].
+    pub fn start_for_pids(pids: &[u32]) -> Result<(Self, CaptureRx), Error> {
+        unsafe { Self::start_inner(Some(pids)) }
+    }
+
+    unsafe fn start_inner(only: Option<&[u32]>) -> Result<(Self, CaptureRx), Error> {
         let dbg = std::env::var_os("CROSSFEED_DEBUG").is_some();
         macro_rules! step { ($m:expr) => { if dbg { eprintln!("[tap] {}", $m); } } }
-        // 1. Our own process object, so the tap can exclude it.
-        let pid = std::process::id() as i32;
-        let me: AudioObjectID = get(
-            kAudioObjectSystemObject as AudioObjectID,
-            kAudioHardwarePropertyTranslatePIDToProcessObject,
-            Some(&pid.to_ne_bytes()),
-        )?;
-        let exclude: Retained<NSArray<NSNumber>> = if me != 0 {
-            NSArray::from_retained_slice(&[NSNumber::new_u32(me)])
-        } else {
-            NSArray::new()
+        // 1. Process objects: ourselves (to exclude) or the targets.
+        let me = process_object(std::process::id()).unwrap_or(0);
+        let list: Vec<Retained<NSNumber>> = match only {
+            None => (me != 0).then(|| NSNumber::new_u32(me)).into_iter().collect(),
+            Some(pids) => pids
+                .iter()
+                .map(|&p| process_object(p).map(NSNumber::new_u32).ok_or_else(|| format!("process {p} has no audio yet")))
+                .collect::<Result<_, _>>()?,
         };
+        let procs: Retained<NSArray<NSNumber>> = NSArray::from_retained_slice(&list);
 
-        step!(format!("own process object {me}"));
+        step!(format!("own process object {me}, targets {only:?}"));
         // 2. The tap.
-        let desc = CATapDescription::initStereoGlobalTapButExcludeProcesses(CATapDescription::alloc(), &exclude);
+        let desc = match only {
+            None => CATapDescription::initStereoGlobalTapButExcludeProcesses(CATapDescription::alloc(), &procs),
+            Some(_) => CATapDescription::initStereoMixdownOfProcesses(CATapDescription::alloc(), &procs),
+        };
         desc.setName(&NSString::from_str("Crossfeed system capture"));
         desc.setPrivate(true);
         desc.setMuteBehavior(CATapMuteBehavior::MutedWhenTapped);
