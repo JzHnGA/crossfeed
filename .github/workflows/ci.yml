@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (engine, audio, net, CLI)
+        run: cargo clippy -p crossfeed-core -p crossfeed-audio -p crossfeed-net -p crossfeed-cli --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test -p crossfeed-core -p crossfeed-audio -p crossfeed-net -p crossfeed-cli
+      - name: Build CLI (release)
+        run: cargo build --release -p crossfeed-cli
+      - name: Upload CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossfeed-cli-${{ matrix.os }}
+          path: |
+            target/release/crossfeed
+            target/release/crossfeed.exe
+          if-no-files-found: ignore

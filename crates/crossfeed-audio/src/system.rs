@@ -23,3 +23,92 @@ pub fn start_system_capture() -> Result<(Box<dyn Capture>, CaptureRx), Error> {
 pub fn start_system_capture() -> Result<(Box<dyn Capture>, CaptureRx), Error> {
     Err("system audio capture is only available on macOS and Windows".into())
 }
+
+/// One line of `crossfeed doctor`.
+#[derive(Clone, Debug)]
+pub struct Check {
+    pub ok: bool,
+    pub label: String,
+    pub detail: String,
+}
+
+fn outputs_and_default() -> (Vec<String>, Option<String>) {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.description().ok()).map(|d| d.name().to_string());
+    (crate::list_outputs().unwrap_or_default(), default)
+}
+
+/// Where the sender's own delayed copy should play when the user did not
+/// choose. On Windows the default output is the capture cable, so pick the
+/// first real device instead.
+pub fn suggested_local_output() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let (outs, _) = outputs_and_default();
+        return outs.into_iter().find(|o| !crate::win_loopback::is_vb_cable(o));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Check that this machine can act as a sender with in-sync local playback.
+pub fn doctor() -> Vec<Check> {
+    let (outs, default) = outputs_and_default();
+    let mut checks = vec![Check {
+        ok: default.is_some(),
+        label: "Default output".into(),
+        detail: default.clone().unwrap_or_else(|| "none".into()),
+    }];
+
+    #[cfg(target_os = "macos")]
+    {
+        let ver = std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let parts: Vec<u32> = ver.split('.').filter_map(|p| p.parse().ok()).collect();
+        let ok = parts.first().copied().unwrap_or(0) > 14 || (parts.first() == Some(&14) && parts.get(1).copied().unwrap_or(0) >= 2);
+        checks.push(Check {
+            ok,
+            label: "macOS 14.2+ (process taps)".into(),
+            detail: if ok { format!("macOS {ver}") } else { format!("macOS {ver} — system capture needs 14.2 or later") },
+        });
+        checks.push(Check {
+            ok: true,
+            label: "Sender playback".into(),
+            detail: "original audio is muted while tapped; Crossfeed replays it in sync on the default output".into(),
+        });
+    }
+
+    #[cfg(windows)]
+    {
+        let cable = outs.iter().find(|o| crate::win_loopback::is_vb_cable(o)).cloned();
+        checks.push(Check {
+            ok: cable.is_some(),
+            label: "VB-Cable installed".into(),
+            detail: cable.clone().unwrap_or_else(|| "not found — install the free VB-Cable from vb-audio.com/Cable, then reboot".into()),
+        });
+        let default_is_cable = default.as_deref().is_some_and(crate::win_loopback::is_vb_cable);
+        checks.push(Check {
+            ok: default_is_cable,
+            label: "Default playback = CABLE Input".into(),
+            detail: if default_is_cable {
+                "apps play into the cable; Crossfeed captures it".into()
+            } else {
+                "Sound settings → Output → choose \"CABLE Input (VB-Audio Virtual Cable)\"".into()
+            },
+        });
+        let real = suggested_local_output();
+        checks.push(Check {
+            ok: real.is_some(),
+            label: "Real speakers for in-sync playback".into(),
+            detail: real.unwrap_or_else(|| "no non-cable output device found".into()),
+        });
+    }
+
+    checks.push(Check { ok: !outs.is_empty(), label: "Output devices".into(), detail: outs.join(", ") });
+    checks
+}

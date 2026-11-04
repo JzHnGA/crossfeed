@@ -18,6 +18,7 @@ crossfeed <command> [options]
            [--route stereo|left|right] [--name NAME]
                                             play a sender's stream in sync
   outputs                                   list output devices
+  doctor                                    check this machine can send (VB-Cable on Windows)
   probe    [--output NAME]                  check output timestamp quality
   sim      [--seed N] [--duration S] [--delay MS] [--loss P] [--jitter MS]
                                             run the sync simulator
@@ -68,6 +69,7 @@ fn main() {
         "send" => live::send(&args),
         "receive" => live::receive(&args),
         "outputs" => live::outputs(),
+        "doctor" => live::doctor(),
         "probe" => probe::run(args.str("output").as_deref(), 5.0),
         "sim" => {
             sim(&args);

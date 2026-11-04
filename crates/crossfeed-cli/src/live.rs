@@ -51,6 +51,21 @@ pub fn devices(a: &Args) -> R {
     Ok(())
 }
 
+pub fn doctor() -> R {
+    let checks = crossfeed_audio::system::doctor();
+    for c in &checks {
+        println!("{}  {:<36} {}", if c.ok { "ok  " } else { "FAIL" }, c.label, c.detail);
+    }
+    match browse(Duration::from_secs(2)) {
+        Ok(p) => println!("ok    {:<36} {} device(s) visible", "mDNS discovery", p.len()),
+        Err(e) => println!("FAIL  {:<36} {e}", "mDNS discovery"),
+    }
+    if checks.iter().any(|c| !c.ok) {
+        return Err("some checks failed (see above)".into());
+    }
+    Ok(())
+}
+
 pub fn outputs() -> R {
     for o in list_outputs()? {
         println!("{o}");
@@ -94,7 +109,11 @@ pub fn send(a: &Args) -> R {
         "system" => crossfeed_audio::system::start_system_capture()?,
         _ => die("--source must be tone or system"),
     };
-    let local = if a.has("no-local") { None } else { Some(a.str("output")) };
+    let local = if a.has("no-local") {
+        None
+    } else {
+        Some(a.str("output").or_else(crossfeed_audio::system::suggested_local_output))
+    };
     let handle = start_sender(
         SenderOptions {
             name: name.clone(),

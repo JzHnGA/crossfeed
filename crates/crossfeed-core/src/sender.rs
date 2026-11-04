@@ -67,6 +67,22 @@ impl Sender {
     /// to `out`.
     pub fn push(&mut self, samples: &[f32], capture_ns: i64, out: &mut Vec<AudioPacket>) {
         let ch = self.channels as usize;
+        // Sources such as WASAPI loopback stop delivering while nothing is
+        // playing. Keep the stream position linear in time across the gap:
+        // fill short gaps with silence, skip long ones.
+        if self.seq > 0 || !self.pending.is_empty() {
+            let expected = self.pending_pts + (self.pending.len() / ch) as f64 * self.ns_per_frame;
+            let gap = ((capture_ns as f64 - expected) / self.ns_per_frame).round() as i64;
+            if gap > self.sample_rate as i64 / 100 {
+                if gap <= 2 * self.sample_rate as i64 {
+                    self.pending.resize(self.pending.len() + gap as usize * ch, 0.0);
+                } else {
+                    // Drop what is pending and jump; receivers re-seek.
+                    self.next_sample += (self.pending.len() / ch) as u64 + gap as u64;
+                    self.pending.clear();
+                }
+            }
+        }
         let pending_frames = self.pending.len() / ch;
         // Re-anchor on every callback: the newest hardware timestamp wins.
         self.pending_pts = capture_ns as f64 - pending_frames as f64 * self.ns_per_frame;
@@ -98,6 +114,24 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_gaps_keep_position_linear() {
+        let mut s = Sender::with_packet_frames(1, 48_000, 2, Codec::PcmF32, 240);
+        let mut out = Vec::new();
+        let ns = |frames: i64| frames * 1_000_000_000 / 48_000;
+        s.push(&vec![0.5; 960], 0, &mut out);
+        // 100 ms of nothing (loopback idle), then audio resumes.
+        s.push(&vec![0.5; 960], ns(480 + 4800), &mut out);
+        // 5 s gap: jump instead of sending silence.
+        s.push(&vec![0.5; 960], ns(480 + 4800 + 480 + 240_000), &mut out);
+        for p in &out {
+            let want = ns(p.first_sample as i64) as f64;
+            assert!((p.pts_ns as f64 - want).abs() <= 1.0, "pkt at {}: {} vs {want}", p.first_sample, p.pts_ns);
+        }
+        assert!(out.iter().any(|p| p.samples.iter().all(|&v| v == 0.0)), "short gap filled with silence");
+        assert!(out.len() < 60, "long gap must not be filled ({} packets)", out.len());
+    }
 
     #[test]
     fn reblocks_and_timestamps() {
