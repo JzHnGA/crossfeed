@@ -20,7 +20,43 @@ use std::rc::Rc;
 
 use crate::clock::ClockSample;
 use crate::packet::{Codec, Message};
-use crate::receiver::{Receiver, ReceiverConfig};
+use crate::packet::AudioPacket;
+use crate::receiver::{Receiver, ReceiverConfig, ReceiverStats};
+use crate::rt::{self, AudioSide, NetSide};
+
+/// Either the single-threaded receiver or the real-time split pair, so the
+/// simulator can prove both produce identical output.
+enum Rx {
+    Single(Receiver),
+    Split(Box<(NetSide, AudioSide)>),
+}
+
+impl Rx {
+    fn on_audio(&mut self, p: &AudioPacket) {
+        match self {
+            Rx::Single(r) => r.on_audio(p),
+            Rx::Split(s) => s.0.on_audio(p),
+        }
+    }
+    fn on_clock_sample(&mut self, c: ClockSample) {
+        match self {
+            Rx::Single(r) => r.on_clock_sample(c),
+            Rx::Split(s) => s.0.on_clock_sample(c),
+        }
+    }
+    fn render(&mut self, out: &mut [f32], t: i64) {
+        match self {
+            Rx::Single(r) => r.render(out, t),
+            Rx::Split(s) => s.1.render(out, t),
+        }
+    }
+    fn stats(&mut self) -> ReceiverStats {
+        match self {
+            Rx::Single(r) => r.stats(),
+            Rx::Split(s) => s.0.stats(),
+        }
+    }
+}
 use crate::rng::Rng;
 use crate::sender::Sender;
 
@@ -87,6 +123,8 @@ pub struct SimConfig {
     pub capture_timestamp_jitter_us: f64,
     pub clock_exchange_interval_ms: f64,
     pub receivers: Vec<DeviceConfig>,
+    /// Run receivers through [`crate::rt::split`] instead of [`Receiver`].
+    pub threaded: bool,
 }
 
 impl SimConfig {
@@ -104,6 +142,7 @@ impl SimConfig {
             sender_clock_offset_s: 86_400.0,
             capture_period_frames: 480,
             capture_timestamp_jitter_us: 20.0,
+            threaded: false,
             clock_exchange_interval_ms: 25.0,
             receivers: vec![
                 DeviceConfig {
@@ -356,7 +395,7 @@ impl Queue {
 struct SimDevice {
     cfg: DeviceConfig,
     clock: DeviceClock,
-    rx: Receiver,
+    rx: Rx,
     render_start_local: f64,
     ping_id: u32,
     // analysis
@@ -402,7 +441,7 @@ pub fn run(cfg: &SimConfig) -> SimReport {
             SimDevice {
                 cfg: d.clone(),
                 clock,
-                rx: Receiver::new(rc),
+                rx: if cfg.threaded { Rx::Split(Box::new(rt::split(rc, false))) } else { Rx::Single(Receiver::new(rc)) },
                 render_start_local: clock.local(start),
                 ping_id: 0,
                 win_u: Vec::new(),
@@ -530,7 +569,7 @@ pub fn run(cfg: &SimConfig) -> SimReport {
 
     let warm = (cfg.warmup_s * 1e9 / WINDOW_NS) as i64;
     let reports: Vec<DeviceReport> = devices
-        .iter()
+        .iter_mut()
         .map(|d| {
             let vals: Vec<f64> = d.shifts.iter().filter(|(w, _)| *w >= warm).map(|&(_, v)| v).collect();
             let stats = d.rx.stats();
@@ -634,6 +673,23 @@ mod tests {
             // Playback waits for the clock: about 2–4 s after joining.
             let first = r.devices[1].series.first().unwrap().0;
             assert!((1.5..5.0).contains(&first), "seed {seed} first audio at {first} s");
+        }
+    }
+
+    /// The lock-free two-thread receiver is bit-identical to the
+    /// single-threaded one.
+    #[test]
+    fn threaded_split_is_equivalent() {
+        let mut cfg = SimConfig::two_room_default();
+        cfg.duration_s = 12.0;
+        cfg.receivers[1].net.loss = 0.01;
+        let a = run(&cfg);
+        cfg.threaded = true;
+        let b = run(&cfg);
+        assert_eq!(a.snapshot.devices, b.snapshot.devices);
+        for (x, y) in a.devices.iter().zip(&b.devices) {
+            assert_eq!(x.series, y.series);
+            assert_eq!(x.stats.missing_frames, y.stats.missing_frames);
         }
     }
 

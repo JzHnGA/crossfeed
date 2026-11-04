@@ -73,6 +73,29 @@ pub struct ClockStats {
     pub ready: bool,
 }
 
+/// A snapshot of the clock estimate: a plain value that can be copied to the
+/// audio thread (see [`crate::rt::ClockSlot`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClockMap {
+    /// `offset(local) = sender − local`; `None` until the first fit.
+    pub line: Option<Line>,
+    pub ready: bool,
+}
+
+impl ClockMap {
+    pub fn identity() -> Self {
+        Self { line: Some(Line { x0: 0, y0: 0.0, slope: 0.0 }), ready: true }
+    }
+
+    #[inline]
+    pub fn local_to_remote(&self, local: f64) -> Option<f64> {
+        if !self.ready {
+            return None;
+        }
+        self.line.map(|l| local + l.eval(local))
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Bucket {
     id: i64,
@@ -224,6 +247,10 @@ impl ClockSync {
 
     pub fn is_ready(&self) -> bool {
         self.stats.ready
+    }
+
+    pub fn map(&self) -> ClockMap {
+        ClockMap { line: self.line, ready: self.stats.ready }
     }
 
     pub fn stats(&self) -> ClockStats {

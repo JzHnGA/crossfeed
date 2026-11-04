@@ -14,7 +14,7 @@
 //! a bounded proportional correction). Errors beyond
 //! [`ReceiverConfig::resync_threshold_ns`] cause a hard re-seek instead.
 
-use crate::clock::{ClockSample, ClockStats, ClockSync};
+use crate::clock::{ClockMap, ClockSample, ClockStats, ClockSync};
 use crate::fit::WindowFit;
 use crate::jitter::{Insert, JitterBuffer};
 use crate::packet::AudioPacket;
@@ -110,9 +110,89 @@ impl Default for ReceiverStats {
     }
 }
 
+/// Header of an audio packet without its samples (what crosses the ring
+/// buffer to the audio thread alongside the raw samples).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PacketHeader {
+    pub session: u32,
+    pub first_sample: u64,
+    pub pts_ns: i64,
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub frames: u16,
+}
+
+impl From<&AudioPacket> for PacketHeader {
+    fn from(p: &AudioPacket) -> Self {
+        Self {
+            session: p.session,
+            first_sample: p.first_sample,
+            pts_ns: p.pts_ns,
+            sample_rate: p.sample_rate,
+            channels: p.channels,
+            frames: p.frames() as u16,
+        }
+    }
+}
+
+/// Single-threaded receiver: clock filter + scheduler. Used by the simulator
+/// and tests; real devices use [`crate::rt::split`], which runs the same
+/// [`Scheduler`] on the audio thread.
 pub struct Receiver {
-    cfg: ReceiverConfig,
     clock: ClockSync,
+    sched: Scheduler,
+}
+
+impl Receiver {
+    pub fn new(cfg: ReceiverConfig) -> Self {
+        Self { clock: ClockSync::new(), sched: Scheduler::new(cfg) }
+    }
+
+    /// Receiver driven by the local clock, for the sender's own speakers.
+    pub fn local(cfg: ReceiverConfig) -> Self {
+        Self { clock: ClockSync::identity(), sched: Scheduler::new(cfg) }
+    }
+
+    pub fn config(&self) -> &ReceiverConfig {
+        self.sched.config()
+    }
+
+    pub fn stats(&self) -> ReceiverStats {
+        let mut s = self.sched.stats();
+        s.clock = self.clock.stats();
+        s
+    }
+
+    pub fn clock(&self) -> &ClockSync {
+        &self.clock
+    }
+
+    pub fn set_user_offset_ns(&mut self, ns: i64) {
+        self.sched.cfg.user_offset_ns = ns;
+    }
+
+    pub fn set_target_delay_ns(&mut self, ns: i64) {
+        self.sched.cfg.target_delay_ns = ns;
+    }
+
+    pub fn on_clock_sample(&mut self, s: ClockSample) {
+        self.clock.add(s);
+    }
+
+    pub fn on_audio(&mut self, p: &AudioPacket) {
+        self.sched.on_audio(&PacketHeader::from(p), &p.samples);
+    }
+
+    pub fn render(&mut self, out: &mut [f32], presentation_ns: i64) {
+        let map = self.clock.map();
+        self.sched.render(out, presentation_ns, &map);
+    }
+}
+
+/// The real-time half: jitter buffer, stream/output timing fits, resampler.
+/// Never allocates after construction (except [`Scheduler::reset_output`]).
+pub struct Scheduler {
+    pub(crate) cfg: ReceiverConfig,
     stream: WindowFit,
     output: WindowFit,
     jb: JitterBuffer,
@@ -125,17 +205,8 @@ pub struct Receiver {
     frame_scratch: Vec<f32>,
 }
 
-impl Receiver {
+impl Scheduler {
     pub fn new(cfg: ReceiverConfig) -> Self {
-        Self::with_clock(cfg, ClockSync::new())
-    }
-
-    /// Receiver driven by the local clock, for the sender's own speakers.
-    pub fn local(cfg: ReceiverConfig) -> Self {
-        Self::with_clock(cfg, ClockSync::identity())
-    }
-
-    fn with_clock(cfg: ReceiverConfig, clock: ClockSync) -> Self {
         let ns_per_stream_frame = 1e9 / cfg.stream_rate as f64;
         let ns_per_out_frame = 1e9 / cfg.output_rate as f64;
         let step = cfg.stream_rate as f64 / cfg.output_rate as f64;
@@ -149,7 +220,6 @@ impl Receiver {
             interp: SincInterpolator::for_step(step),
             frame_scratch: vec![0.0; cfg.channels],
             cfg,
-            clock,
             session: None,
             pos: None,
             frames_rendered: 0,
@@ -163,13 +233,7 @@ impl Receiver {
     }
 
     pub fn stats(&self) -> ReceiverStats {
-        let mut s = self.stats;
-        s.clock = self.clock.stats();
-        s
-    }
-
-    pub fn clock(&self) -> &ClockSync {
-        &self.clock
+        self.stats
     }
 
     pub fn set_user_offset_ns(&mut self, ns: i64) {
@@ -199,11 +263,8 @@ impl Receiver {
         self.pos = None;
     }
 
-    pub fn on_clock_sample(&mut self, s: ClockSample) {
-        self.clock.add(s);
-    }
-
-    pub fn on_audio(&mut self, p: &AudioPacket) {
+    /// `samples` are interleaved, `p.frames * p.channels` long.
+    pub fn on_audio(&mut self, p: &PacketHeader, samples: &[f32]) {
         if p.channels as usize != self.cfg.channels || p.sample_rate != self.cfg.stream_rate {
             self.stats.dropped_packets += 1;
             return;
@@ -225,12 +286,12 @@ impl Receiver {
 
         let floor = self.pos.map(|pos| (pos.floor() as i64 - HALF_TAPS as i64).max(0) as u64);
         if let Some(floor) = floor {
-            if p.first_sample + (p.frames() as u64) <= floor {
+            if p.first_sample + (p.frames as u64) <= floor {
                 self.stats.late_packets += 1;
                 return;
             }
         }
-        if self.jb.insert(p.first_sample, &p.samples, floor) == Insert::TooFarAhead {
+        if self.jb.insert(p.first_sample, samples, floor) == Insert::TooFarAhead {
             self.stats.dropped_packets += 1;
         }
     }
@@ -238,7 +299,7 @@ impl Receiver {
     /// Fill `out` (interleaved, `cfg.channels` wide). `presentation_ns` is
     /// the local-clock time at which `out[0]` will reach the DAC, as
     /// reported by the audio API.
-    pub fn render(&mut self, out: &mut [f32], presentation_ns: i64) {
+    pub fn render(&mut self, out: &mut [f32], presentation_ns: i64, clock: &ClockMap) {
         out.fill(0.0);
         let ch = self.cfg.channels;
         let n = out.len() / ch;
@@ -259,7 +320,7 @@ impl Receiver {
         let t1 = out_line.eval_i(self.frames_rendered + n as i64);
         self.frames_rendered += n as i64;
 
-        if !self.clock.is_ready() {
+        if !clock.ready {
             self.stats.state = SyncState::WaitingClock;
             return;
         }
@@ -270,7 +331,7 @@ impl Receiver {
 
         let delay = (self.cfg.target_delay_ns + self.cfg.user_offset_ns) as f64;
         let target = |t_local: f64| -> f64 {
-            let remote = self.clock.local_to_remote(t_local).unwrap();
+            let remote = clock.local_to_remote(t_local).unwrap();
             stream_line.inverse(remote - delay)
         };
         let s0 = target(t0);

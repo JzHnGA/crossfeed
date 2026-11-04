@@ -26,12 +26,13 @@ pub mod packet;
 pub mod receiver;
 pub mod resample;
 pub mod rng;
+pub mod rt;
 pub mod sender;
 pub mod sim;
 
-pub use clock::{ClockSample, ClockStats, ClockSync};
+pub use clock::{ClockMap, ClockSample, ClockStats, ClockSync};
 pub use packet::{AudioPacket, Codec, Message};
-pub use receiver::{Receiver, ReceiverConfig, ReceiverStats, SyncState};
+pub use receiver::{PacketHeader, Receiver, ReceiverConfig, ReceiverStats, Scheduler, SyncState};
 pub use sender::Sender;
 
 /// Nanoseconds per second.
