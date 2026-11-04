@@ -23,15 +23,32 @@ function Step($title, [scriptblock]$body) {
 }
 
 $exe = $null
-if (Test-Path ".\crossfeed.exe") { $exe = (Resolve-Path ".\crossfeed.exe").Path }
-elseif (Get-Command cargo -ErrorAction SilentlyContinue) {
+$candidates = @(
+    (Join-Path (Get-Location) "crossfeed.exe"),
+    (Join-Path $PSScriptRoot "crossfeed.exe"),
+    (Join-Path $PSScriptRoot "..\target\release\crossfeed.exe"),
+    (Join-Path $HOME "Downloads\crossfeed-windows\crossfeed.exe"),
+    (Join-Path $HOME "Downloads\crossfeed-windows\crossfeed-windows\crossfeed.exe"),
+    (Join-Path $HOME "Desktop\crossfeed-windows\crossfeed.exe")
+)
+foreach ($c in $candidates) { if (Test-Path $c) { $exe = (Resolve-Path $c).Path; break } }
+if (-not $exe -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    Push-Location (Join-Path $PSScriptRoot "..")
     Step "build" { cargo build --release -p crossfeed-cli }
-    $exe = (Resolve-Path ".\target\release\crossfeed.exe").Path
+    Pop-Location
+    $exe = (Resolve-Path (Join-Path $PSScriptRoot "..\target\release\crossfeed.exe")).Path
 }
-else {
-    "Neither crossfeed.exe nor cargo found. Download the CI artifact or install Rust from rustup.rs." | Tee-Object -FilePath $log -Append
+if (-not $exe) {
+    @"
+crossfeed.exe not found. Download crossfeed-windows.zip from
+  https://github.com/JzHnGA/crossfeed/releases/tag/m2-windows-test
+unzip it, and copy crossfeed.exe into this folder:
+  $PSScriptRoot
+then run this script again.
+"@ | Tee-Object -FilePath $log -Append
     exit 1
 }
+"using $exe" | Tee-Object -FilePath $log -Append
 
 Step "system"  { [System.Environment]::OSVersion.VersionString; (Get-CimInstance Win32_Processor).Name }
 Step "doctor"  { & $exe doctor }
