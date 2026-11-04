@@ -114,6 +114,10 @@ pub fn send(a: &Args) -> R {
         if let Some(s) = handle.local_stats() {
             print!("  local: {}", state_str(s.state));
         }
+        if let Some(p) = capture.take_peak() {
+            let db = 20.0 * p.max(1e-6).log10();
+            print!("  capture peak {db:>6.1} dBFS{}", if p == 0.0 { " (silent — nothing playing, or capture permission denied)" } else { "" });
+        }
         println!();
         for p in peers {
             match p.report {

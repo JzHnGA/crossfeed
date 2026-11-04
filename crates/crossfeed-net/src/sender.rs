@@ -133,11 +133,10 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                             eprintln!("+ receiver {from}");
                         }
                     }
-                    Ok(Message::Leave) => {
-                        if shared.peers.lock().unwrap().remove(&from).is_some() {
+                    Ok(Message::Leave)
+                        if shared.peers.lock().unwrap().remove(&from).is_some() => {
                             eprintln!("- receiver {from} (left)");
                         }
-                    }
                     Ok(Message::Report { report, .. }) => {
                         if let Some(p) = shared.peers.lock().unwrap().get_mut(&from) {
                             p.report = Some(report);

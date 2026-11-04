@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.jzhnga.crossfeed.cli</string>
+	<key>CFBundleName</key>
+	<string>crossfeed</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Crossfeed captures the audio this Mac is playing so it can play it in sync on your other devices.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Crossfeed finds and streams to other Crossfeed devices on your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_crossfeed._udp</string>
+	</array>
+</dict>
+</plist>

@@ -92,6 +92,10 @@ impl CaptureRx {
 /// A running capture source; stops when dropped.
 pub trait Capture: Send {
     fn description(&self) -> String;
+    /// Peak level since the last call, if the source measures it.
+    fn take_peak(&self) -> Option<f32> {
+        None
+    }
 }
 
 /// Test signal clocked exactly by [`now_ns`]: the simulator's multitone

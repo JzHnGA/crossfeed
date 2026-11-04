@@ -8,17 +8,23 @@
 //! * Windows — `QueryPerformanceCounter` on a 100 ns grid, matching the
 //!   `qpc_position` values cpal reads from WASAPI.
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[allow(deprecated)]
+pub(crate) fn timebase() -> (u128, u128) {
+    use std::sync::OnceLock;
+    static TB: OnceLock<(u128, u128)> = OnceLock::new();
+    *TB.get_or_init(|| {
+        let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
+        unsafe { libc::mach_timebase_info(&mut info) };
+        (info.numer as u128, info.denom as u128)
+    })
+}
+
 /// Nanoseconds on the system monotonic clock.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[allow(deprecated)]
 pub fn now_ns() -> i64 {
-    use std::sync::OnceLock;
-    static TB: OnceLock<(u128, u128)> = OnceLock::new();
-    let (numer, denom) = *TB.get_or_init(|| {
-        let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
-        unsafe { libc::mach_timebase_info(&mut info) };
-        (info.numer as u128, info.denom as u128)
-    });
+    let (numer, denom) = timebase();
     // Same conversion cpal applies to `mHostTime`.
     (unsafe { libc::mach_absolute_time() } as u128 * numer / denom) as i64
 }

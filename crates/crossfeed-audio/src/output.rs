@@ -77,7 +77,7 @@ impl OutputDevice {
         let failed_cb = failed.clone();
 
         let stream = self.device.build_output_stream::<f32, _, _>(
-            self.config.clone(),
+            self.config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let playback = info.timestamp().playback.as_nanos() as i64;
                 let frames = data.len() / ch;
