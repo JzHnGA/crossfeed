@@ -39,17 +39,26 @@ fn outputs_and_default() -> (Vec<String>, Option<String>) {
     (crate::list_outputs().unwrap_or_default(), default)
 }
 
-/// Output to play on when the user did not choose one. On Windows the
-/// default playback device is usually the VB-Cable used for capture, which
-/// nobody can hear, so pick the first real device instead. `None` means
-/// "use the system default".
+/// Virtual / loopback devices nobody can hear (capture cables, game and
+/// meeting streaming drivers).
+pub fn is_virtual_output(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [
+        "cable input", "cable in ", "vb-audio", "voicemeeter", "steam streaming", "zoomaudio", "zoom audio",
+        "nvidia broadcast", "virtual", "blackhole", "loopback", "soundflower", "teams audio", "discord",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+}
+
+/// Output to play on when the user did not choose one. If the system
+/// default is a virtual device (on Windows it is usually the VB-Cable used
+/// for capture), pick the first real device instead. `None` means "use the
+/// system default".
 pub fn suggested_local_output() -> Option<String> {
-    #[cfg(windows)]
-    {
-        let (outs, default) = outputs_and_default();
-        if default.as_deref().is_some_and(crate::win_loopback::is_vb_cable) {
-            return outs.into_iter().find(|o| !crate::win_loopback::is_vb_cable(o));
-        }
+    let (outs, default) = outputs_and_default();
+    if default.as_deref().is_some_and(is_virtual_output) {
+        return outs.into_iter().find(|o| !is_virtual_output(o));
     }
     None
 }
@@ -103,11 +112,11 @@ pub fn doctor() -> Vec<Check> {
                 "Sound settings → Output → choose \"CABLE Input (VB-Audio Virtual Cable)\"".into()
             },
         });
-        let real = suggested_local_output();
+        let real = outs.iter().find(|o| !is_virtual_output(o)).cloned();
         checks.push(Check {
             ok: real.is_some(),
             label: "Real speakers for in-sync playback".into(),
-            detail: real.unwrap_or_else(|| "no non-cable output device found".into()),
+            detail: real.unwrap_or_else(|| "no real (non-virtual) output device found — use --output NAME".into()),
         });
     }
 

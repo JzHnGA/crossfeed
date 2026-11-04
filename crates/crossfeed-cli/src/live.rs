@@ -127,6 +127,9 @@ pub fn send(a: &Args) -> R {
         rx,
     )?;
     println!("sending \"{name}\" on UDP {} · session {:08x} · {}", handle.port, handle.session, capture.description());
+    if let Some(o) = handle.local_output_name() {
+        println!("local playback on: {o}");
+    }
     run_loop(a, |t| {
         let peers = handle.peers();
         print!("[{t:>5.0}s] {} receiver(s)", peers.len());

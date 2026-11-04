@@ -212,6 +212,11 @@ impl SenderHandle {
         v
     }
 
+    /// Device the sender's own in-sync copy plays on.
+    pub fn local_output_name(&self) -> Option<&str> {
+        self.local.as_ref().map(|(_, o)| o.name.as_str())
+    }
+
     /// Stats of the sender's own speakers.
     pub fn local_stats(&self) -> Option<ReceiverStats> {
         self.local.as_ref().map(|(n, _)| n.lock().unwrap().stats())
