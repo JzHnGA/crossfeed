@@ -73,11 +73,11 @@ if ($Output -ne "") { $recvArgs += @("--output", $Output) }
 Step "receive for $Seconds s (start 'crossfeed send' on the Mac first)" { & $exe @recvArgs }
 
 if ($Send) {
-    Read-Host "`nOn the Mac: press Ctrl-C to stop the sender, then run 'target/release/crossfeed receive --seconds 40'. Press Enter here when it is running"
+    Read-Host "`nOn the Mac: press Ctrl-C to stop the sender. Then press Enter here; when this PC prints 'sending', run on the Mac: target/release/crossfeed receive --seconds 25"
     Step "send test tone for $Seconds s (run 'crossfeed receive' on the Mac now)" {
         & $exe send --source tone --seconds $Seconds
     }
-    Read-Host "`nStart music on this PC (it plays into CABLE Input), start 'crossfeed receive --seconds 40' on the Mac again, then press Enter"
+    Read-Host "`nStart music on this PC (it plays into CABLE Input). Press Enter; when this PC prints 'sending', run on the Mac again: target/release/crossfeed receive --seconds 25"
     Step "send system audio for $Seconds s (play music on this PC)" {
         & $exe send --source system --seconds $Seconds
     }
