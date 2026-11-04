@@ -75,7 +75,7 @@ fn main() {
         "outputs" => live::outputs(),
         "doctor" => live::doctor(),
         "measure" => measure::run(&args),
-        "probe" => probe::run(args.str("output").as_deref(), 5.0),
+        "probe" => probe::run(args.str("output").or_else(crossfeed_audio::system::suggested_local_output).as_deref(), 5.0),
         "sim" => {
             sim(&args);
             Ok(())

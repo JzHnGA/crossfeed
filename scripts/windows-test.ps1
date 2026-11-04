@@ -17,12 +17,20 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+# crossfeed.exe prints UTF-8 (µ, –); decode it as such and write the log as UTF-8.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 $log = Join-Path (Get-Location) "crossfeed-windows-test.txt"
-"Crossfeed Windows test  $(Get-Date -Format o)" | Out-File $log -Encoding utf8
+Set-Content -Path $log -Value "Crossfeed Windows test  $(Get-Date -Format o)" -Encoding utf8
+
+function Log($line) {
+    Write-Host $line
+    Add-Content -Path $log -Value $line -Encoding utf8
+}
 
 function Step($title, [scriptblock]$body) {
-    "`n===== $title =====" | Tee-Object -FilePath $log -Append
-    & $body 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
+    Log "`n===== $title ====="
+    & $body 2>&1 | ForEach-Object { Log "$_" }
 }
 
 $exe = $null
@@ -48,10 +56,10 @@ crossfeed.exe not found. Download crossfeed-windows.zip from
 unzip it, and copy crossfeed.exe into this folder:
   $PSScriptRoot
 then run this script again.
-"@ | Tee-Object -FilePath $log -Append
+"@ | ForEach-Object { Log $_ }
     exit 1
 }
-"using $exe" | Tee-Object -FilePath $log -Append
+Log "using $exe"
 
 Step "system"  { [System.Environment]::OSVersion.VersionString; (Get-CimInstance Win32_Processor).Name }
 Step "doctor"  { & $exe doctor }
@@ -65,12 +73,14 @@ if ($Output -ne "") { $recvArgs += @("--output", $Output) }
 Step "receive for $Seconds s (start 'crossfeed send' on the Mac first)" { & $exe @recvArgs }
 
 if ($Send) {
+    Read-Host "`nOn the Mac: press Ctrl-C to stop the sender, then run 'target/release/crossfeed receive --seconds 40'. Press Enter here when it is running"
     Step "send test tone for $Seconds s (run 'crossfeed receive' on the Mac now)" {
         & $exe send --source tone --seconds $Seconds
     }
+    Read-Host "`nStart music on this PC (it plays into CABLE Input), start 'crossfeed receive --seconds 40' on the Mac again, then press Enter"
     Step "send system audio for $Seconds s (play music on this PC)" {
         & $exe send --source system --seconds $Seconds
     }
 }
 
-"`nDone. Results saved to $log" | Tee-Object -FilePath $log -Append
+Log "`nDone. Results saved to $log"
