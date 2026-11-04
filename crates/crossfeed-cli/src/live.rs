@@ -181,7 +181,7 @@ pub fn receive(a: &Args) -> R {
     let h = start_receiver(ReceiverOptions {
         name: a.str("name").unwrap_or_else(device_name),
         sender,
-        output: a.str("output"),
+        output: a.str("output").or_else(crossfeed_audio::system::suggested_local_output),
         route,
         user_offset_ns: (a.num("offset", 0.0) * 1e6) as i64,
         advertise: !a.has("no-advertise"),

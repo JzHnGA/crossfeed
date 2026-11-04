@@ -39,16 +39,18 @@ fn outputs_and_default() -> (Vec<String>, Option<String>) {
     (crate::list_outputs().unwrap_or_default(), default)
 }
 
-/// Where the sender's own delayed copy should play when the user did not
-/// choose. On Windows the default output is the capture cable, so pick the
-/// first real device instead.
+/// Output to play on when the user did not choose one. On Windows the
+/// default playback device is usually the VB-Cable used for capture, which
+/// nobody can hear, so pick the first real device instead. `None` means
+/// "use the system default".
 pub fn suggested_local_output() -> Option<String> {
     #[cfg(windows)]
     {
-        let (outs, _) = outputs_and_default();
-        return outs.into_iter().find(|o| !crate::win_loopback::is_vb_cable(o));
+        let (outs, default) = outputs_and_default();
+        if default.as_deref().is_some_and(crate::win_loopback::is_vb_cable) {
+            return outs.into_iter().find(|o| !crate::win_loopback::is_vb_cable(o));
+        }
     }
-    #[allow(unreachable_code)]
     None
 }
 

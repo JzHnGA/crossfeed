@@ -5,10 +5,13 @@
 #   .\scripts\windows-test.ps1 -Sender 192.168.1.20:47800
 #   .\scripts\windows-test.ps1 -Send                # also test sending from this PC
 #
+#   .\windows-test.ps1 -Sender IP:PORT -Output "Speakers"   # force an output device
+#
 # It writes everything to crossfeed-windows-test.txt — paste that file back.
 
 param(
     [string]$Sender = "",
+    [string]$Output = "",
     [switch]$Send,
     [int]$Seconds = 30
 )
@@ -58,6 +61,7 @@ Step "devices" { & $exe devices --wait 3 }
 
 $recvArgs = @("receive", "--seconds", "$Seconds", "--name", "$env:COMPUTERNAME")
 if ($Sender -ne "") { $recvArgs += @("--sender", $Sender) }
+if ($Output -ne "") { $recvArgs += @("--output", $Output) }
 Step "receive for $Seconds s (start 'crossfeed send' on the Mac first)" { & $exe @recvArgs }
 
 if ($Send) {
