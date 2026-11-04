@@ -1,49 +1,97 @@
-//! `crossfeed` developer CLI.
-//!
-//! ```text
-//! crossfeed sim [--seed N] [--duration S] [--delay MS] [--loss P] [--jitter MS]
-//! ```
+//! `crossfeed` command-line tool.
 
+mod live;
 mod probe;
+
+use std::collections::HashMap;
 
 use crossfeed_core::sim::{run, SimConfig};
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: crossfeed sim [--seed N] [--duration SECONDS] [--delay MS] [--loss FRACTION] [--jitter MS]\n\n\
-         Simulates one sender and two receivers (wired 48 kHz, Wi-Fi 44.1 kHz) with drifting\n\
-         clocks and reports the true playback error measured against the ideal schedule."
-    );
+const USAGE: &str = "\
+crossfeed <command> [options]
+
+  devices  [--wait S]                       list Crossfeed devices on the network
+  send     [--source tone|system] [--delay MS] [--port N] [--no-local]
+           [--output NAME] [--local-offset MS] [--name NAME]
+                                            capture and stream; plays locally in sync
+  receive  [--sender NAME|IP:PORT] [--output NAME] [--offset MS]
+           [--route stereo|left|right] [--name NAME]
+                                            play a sender's stream in sync
+  outputs                                   list output devices
+  probe    [--output NAME]                  check output timestamp quality
+  sim      [--seed N] [--duration S] [--delay MS] [--loss P] [--jitter MS]
+                                            run the sync simulator
+
+Common: --seconds N (stop after N s), --mute (run silently, for tests)
+
+Milestone 2 traffic is unencrypted and unauthenticated: use on a trusted LAN.";
+
+pub struct Args {
+    flags: HashMap<String, Option<String>>,
+}
+
+impl Args {
+    fn parse(it: impl Iterator<Item = String>) -> Self {
+        let mut flags = HashMap::new();
+        let v: Vec<String> = it.collect();
+        let mut i = 0;
+        while i < v.len() {
+            let Some(k) = v[i].strip_prefix("--") else { die(&format!("unexpected argument {}", v[i])) };
+            let val = v.get(i + 1).filter(|x| !x.starts_with("--")).cloned();
+            i += if val.is_some() { 2 } else { 1 };
+            flags.insert(k.to_string(), val);
+        }
+        Self { flags }
+    }
+    pub fn has(&self, k: &str) -> bool {
+        self.flags.contains_key(k)
+    }
+    pub fn str(&self, k: &str) -> Option<String> {
+        self.flags.get(k).cloned().flatten()
+    }
+    pub fn num(&self, k: &str, default: f64) -> f64 {
+        self.str(k).map(|v| v.parse().unwrap_or_else(|_| die(&format!("--{k} needs a number")))).unwrap_or(default)
+    }
+}
+
+pub fn die(msg: &str) -> ! {
+    eprintln!("error: {msg}\n\n{USAGE}");
     std::process::exit(2);
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("sim") => {}
-        Some("probe") => {
-            let dev = args.next();
-            if let Err(e) = probe::run(dev.as_deref(), 5.0) {
-                eprintln!("probe failed: {e}");
-                std::process::exit(1);
-            }
-            return;
+    let mut argv = std::env::args().skip(1);
+    let cmd = argv.next().unwrap_or_default();
+    let args = Args::parse(argv);
+    let result = match cmd.as_str() {
+        "devices" => live::devices(&args),
+        "send" => live::send(&args),
+        "receive" => live::receive(&args),
+        "outputs" => live::outputs(),
+        "probe" => probe::run(args.str("output").as_deref(), 5.0),
+        "sim" => {
+            sim(&args);
+            Ok(())
         }
-        _ => usage(),
+        "" | "help" | "--help" | "-h" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        other => die(&format!("unknown command {other}")),
+    };
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
+}
+
+fn sim(a: &Args) {
     let mut cfg = SimConfig::two_room_default();
-    while let Some(flag) = args.next() {
-        let value = args.next().unwrap_or_else(|| usage());
-        let num = || value.parse::<f64>().unwrap_or_else(|_| usage());
-        match flag.as_str() {
-            "--seed" => cfg.seed = num() as u64,
-            "--duration" => cfg.duration_s = num(),
-            "--delay" => cfg.target_delay_ms = num(),
-            "--loss" => cfg.receivers[1].net.loss = num(),
-            "--jitter" => cfg.receivers[1].net.jitter_ms = num(),
-            _ => usage(),
-        }
-    }
+    cfg.seed = a.num("seed", 1.0) as u64;
+    cfg.duration_s = a.num("duration", cfg.duration_s);
+    cfg.target_delay_ms = a.num("delay", cfg.target_delay_ms);
+    cfg.receivers[1].net.loss = a.num("loss", 0.0);
+    cfg.receivers[1].net.jitter_ms = a.num("jitter", cfg.receivers[1].net.jitter_ms);
     cfg.warmup_s = cfg.warmup_s.min(cfg.duration_s / 2.0);
     let started = std::time::Instant::now();
     let report = run(&cfg);

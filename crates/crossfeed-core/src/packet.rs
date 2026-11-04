@@ -1,12 +1,19 @@
-//! Crossfeed UDP wire format (version 1). All integers little-endian.
+//! Crossfeed UDP wire format (version 2). All integers little-endian.
 //!
 //! ```text
-//! common   magic "CF" (2) | version u8 | kind u8 | session u32
-//! audio    seq u32 | first_sample u64 | pts_ns i64 | sample_rate u32
-//!          | channels u8 | codec u8 | frames u16 | payload
-//! clockreq id u32 | t1 i64
-//! clockrsp id u32 | t1 i64 | t2 i64 | t3 i64
+//! common    magic "CF" (2) | version u8 | kind u8 | session u32
+//! audio     seq u32 | first_sample u64 | pts_ns i64 | sample_rate u32
+//!           | channels u8 | codec u8 | frames u16 | payload
+//! clockreq  id u32 | t1 i64
+//! clockrsp  id u32 | t1 i64 | t2 i64 | t3 i64
+//! subscribe name_len u8 | name (UTF-8, ≤ 63 bytes)      receiver → sender, 1 Hz
+//! welcome   sample_rate u32 | channels u8 | target_delay_ns i64   sender → receiver
+//! leave     (empty)                                       receiver → sender
+//! report    see [`Report`]                                receiver → sender, 5 Hz
 //! ```
+//!
+//! Subscribe doubles as the keepalive; a sender drops receivers it has not
+//! heard from for 3 s.
 //!
 //! `first_sample` is the stream position (frames since the stream started) of
 //! the first frame in the packet, so the receiver can place packets that
@@ -16,7 +23,7 @@
 use std::fmt;
 
 pub const MAGIC: [u8; 2] = *b"CF";
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const COMMON_LEN: usize = 8;
 pub const AUDIO_HEADER_LEN: usize = COMMON_LEN + 28;
 /// Keep datagrams under a 1500-byte Ethernet MTU (minus IP/UDP headers).
@@ -25,6 +32,30 @@ pub const MAX_DATAGRAM: usize = 1472;
 const KIND_AUDIO: u8 = 1;
 const KIND_CLOCK_REQ: u8 = 2;
 const KIND_CLOCK_RSP: u8 = 3;
+const KIND_SUBSCRIBE: u8 = 4;
+const KIND_WELCOME: u8 = 5;
+const KIND_LEAVE: u8 = 6;
+const KIND_REPORT: u8 = 7;
+const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1;
+
+/// Receiver health, sent back to the sender for its diagnostics view.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Report {
+    pub sync_error_us: f32,
+    pub correction_ppm: f32,
+    pub drift_ppm: f32,
+    pub buffer_ms: f32,
+    pub clock_jitter_us: f32,
+    pub rtt_min_us: f32,
+    pub user_offset_ms: f32,
+    pub packets: u64,
+    pub late_packets: u64,
+    pub dropped_packets: u64,
+    pub missing_frames: u64,
+    pub resyncs: u32,
+    /// [`crate::SyncState`] as u8.
+    pub state: u8,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -76,6 +107,10 @@ pub enum Message {
     Audio(AudioPacket),
     ClockRequest { session: u32, id: u32, t1: i64 },
     ClockResponse { session: u32, id: u32, t1: i64, t2: i64, t3: i64 },
+    Subscribe { name: String },
+    Welcome { session: u32, sample_rate: u32, channels: u8, target_delay_ns: i64 },
+    Leave,
+    Report { session: u32, report: Report },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +201,33 @@ impl Message {
                 out.extend_from_slice(&t2.to_le_bytes());
                 out.extend_from_slice(&t3.to_le_bytes());
             }
+            Message::Subscribe { name } => {
+                put_common(out, KIND_SUBSCRIBE, 0);
+                let mut end = name.len().min(63);
+                while !name.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.push(end as u8);
+                out.extend_from_slice(&name.as_bytes()[..end]);
+            }
+            Message::Welcome { session, sample_rate, channels, target_delay_ns } => {
+                put_common(out, KIND_WELCOME, *session);
+                out.extend_from_slice(&sample_rate.to_le_bytes());
+                out.push(*channels);
+                out.extend_from_slice(&target_delay_ns.to_le_bytes());
+            }
+            Message::Leave => put_common(out, KIND_LEAVE, 0),
+            Message::Report { session, report: r } => {
+                put_common(out, KIND_REPORT, *session);
+                for f in [r.sync_error_us, r.correction_ppm, r.drift_ppm, r.buffer_ms, r.clock_jitter_us, r.rtt_min_us, r.user_offset_ms] {
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+                for u in [r.packets, r.late_packets, r.dropped_packets, r.missing_frames] {
+                    out.extend_from_slice(&u.to_le_bytes());
+                }
+                out.extend_from_slice(&r.resyncs.to_le_bytes());
+                out.push(r.state);
+            }
         }
     }
 
@@ -238,6 +300,48 @@ impl Message {
                     t3: u64_at(buf, 28) as i64,
                 })
             }
+            KIND_SUBSCRIBE => {
+                let len = *buf.get(8).ok_or(DecodeError::TooShort)? as usize;
+                let bytes = buf.get(9..9 + len).ok_or(DecodeError::TooShort)?;
+                Ok(Message::Subscribe { name: String::from_utf8_lossy(bytes).into_owned() })
+            }
+            KIND_WELCOME => {
+                if buf.len() < COMMON_LEN + 13 {
+                    return Err(DecodeError::TooShort);
+                }
+                Ok(Message::Welcome {
+                    session,
+                    sample_rate: u32_at(buf, 8),
+                    channels: buf[12],
+                    target_delay_ns: u64_at(buf, 13) as i64,
+                })
+            }
+            KIND_LEAVE => Ok(Message::Leave),
+            KIND_REPORT => {
+                if buf.len() < COMMON_LEN + REPORT_LEN {
+                    return Err(DecodeError::TooShort);
+                }
+                let f = |i: usize| f32::from_le_bytes(u32_at(buf, 8 + 4 * i).to_le_bytes());
+                let u = |i: usize| u64_at(buf, 36 + 8 * i);
+                Ok(Message::Report {
+                    session,
+                    report: Report {
+                        sync_error_us: f(0),
+                        correction_ppm: f(1),
+                        drift_ppm: f(2),
+                        buffer_ms: f(3),
+                        clock_jitter_us: f(4),
+                        rtt_min_us: f(5),
+                        user_offset_ms: f(6),
+                        packets: u(0),
+                        late_packets: u(1),
+                        dropped_packets: u(2),
+                        missing_frames: u(3),
+                        resyncs: u32_at(buf, 68),
+                        state: buf[72],
+                    },
+                })
+            }
             k => Err(DecodeError::UnknownKind(k)),
         }
     }
@@ -300,6 +404,27 @@ mod tests {
         for m in [
             Message::ClockRequest { session: 1, id: 9, t1: i64::MAX - 5 },
             Message::ClockResponse { session: 1, id: 9, t1: 1, t2: -2, t3: 3 },
+            Message::Subscribe { name: "kitchen-ipad 厨房".into() },
+            Message::Welcome { session: 7, sample_rate: 44_100, channels: 2, target_delay_ns: 150_000_000 },
+            Message::Leave,
+            Message::Report {
+                session: 7,
+                report: Report {
+                    sync_error_us: -3.5,
+                    correction_ppm: 12.0,
+                    drift_ppm: 41.25,
+                    buffer_ms: 120.0,
+                    clock_jitter_us: 8.0,
+                    rtt_min_us: 900.0,
+                    user_offset_ms: -4.2,
+                    packets: 1 << 33,
+                    late_packets: 2,
+                    dropped_packets: 3,
+                    missing_frames: 4,
+                    resyncs: 5,
+                    state: 3,
+                },
+            },
         ] {
             m.encode(&mut buf);
             assert_eq!(Message::decode(&buf).unwrap(), m);
@@ -308,7 +433,8 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert_eq!(Message::decode(b"XX\x01\x01\0\0\0\0"), Err(DecodeError::BadMagic));
+        assert_eq!(Message::decode(b"XX\x02\x01\0\0\0\0"), Err(DecodeError::BadMagic));
+        assert_eq!(Message::decode(b"CF\x01\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(1)));
         assert_eq!(Message::decode(b"CF"), Err(DecodeError::TooShort));
         let mut buf = Vec::new();
         Message::Audio(pkt(Codec::PcmS16)).encode(&mut buf);

@@ -1,9 +1,16 @@
 //! Platform audio for Crossfeed: the shared monotonic clock, playback, and
 //! system-audio capture.
 
+pub mod capture;
 pub mod clock;
 pub mod output;
+pub mod system;
+#[cfg(target_os = "macos")]
+mod mac_tap;
+#[cfg(windows)]
+mod win_loopback;
 
+pub use capture::{capture_channel, BlockInfo, Capture, CaptureRx, CaptureTx, ToneSource};
 pub use clock::now_ns;
 pub use output::{list_outputs, open_output, Output, OutputDevice, Route};
 

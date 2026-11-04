@@ -1,0 +1,170 @@
+//! Live commands: devices, outputs, send, receive.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossfeed_audio::{capture_channel, list_outputs, Capture, Route, ToneSource};
+use crossfeed_core::{ReceiverStats, SyncState};
+use crossfeed_net::{browse, device_name, start_receiver, start_sender, ReceiverOptions, Role, SenderOptions, DEFAULT_PORT};
+
+use crate::{die, Args};
+
+type R = Result<(), crossfeed_audio::Error>;
+
+fn running() -> Arc<AtomicBool> {
+    let run = Arc::new(AtomicBool::new(true));
+    let r = run.clone();
+    let _ = ctrlc::set_handler(move || r.store(false, Ordering::Relaxed));
+    run
+}
+
+/// Run until Ctrl-C or `--seconds`, calling `tick` once a second.
+fn run_loop(a: &Args, mut tick: impl FnMut(f64)) {
+    let run = running();
+    let limit = a.str("seconds").map(|_| a.num("seconds", 0.0));
+    let start = Instant::now();
+    let mut next = 1.0;
+    while run.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+        let t = start.elapsed().as_secs_f64();
+        if t >= next {
+            tick(t);
+            next += 1.0;
+        }
+        if limit.is_some_and(|l| t >= l) {
+            break;
+        }
+    }
+}
+
+pub fn devices(a: &Args) -> R {
+    let peers = browse(Duration::from_secs_f64(a.num("wait", 2.0)))?;
+    if peers.is_empty() {
+        println!("no Crossfeed devices found (is a sender running, and is local-network access allowed?)");
+    }
+    for p in peers {
+        let role = if p.role == Role::Sender { "sender  " } else { "receiver" };
+        println!("{role}  {:<28} {:<8} {}  v{}", p.name, p.os, p.addr, p.protocol);
+    }
+    Ok(())
+}
+
+pub fn outputs() -> R {
+    for o in list_outputs()? {
+        println!("{o}");
+    }
+    Ok(())
+}
+
+fn state_str(s: SyncState) -> &'static str {
+    match s {
+        SyncState::WaitingClock => "syncing clock",
+        SyncState::WaitingStream => "waiting audio",
+        SyncState::Buffering => "buffering",
+        SyncState::Locked => "LOCKED",
+        SyncState::Underrun => "dropouts",
+    }
+}
+
+fn line(s: &ReceiverStats) -> String {
+    format!(
+        "{:<13} err {:>+8.1} µs  corr {:>+7.1} ppm  drift {:>+7.2} ppm  buf {:>4.0} ms  rtt {:>5.2} ms  late {} lost {} resync {}",
+        state_str(s.state),
+        s.sync_error_us,
+        s.correction_ppm,
+        s.clock.drift_ppm,
+        s.buffer_ms,
+        s.clock.rtt_min_ns as f64 / 1e6,
+        s.late_packets,
+        s.missing_frames,
+        s.resyncs
+    )
+}
+
+pub fn send(a: &Args) -> R {
+    let source = a.str("source").unwrap_or_else(|| "system".into());
+    let name = a.str("name").unwrap_or_else(device_name);
+    let (capture, rx): (Box<dyn Capture>, _) = match source.as_str() {
+        "tone" => {
+            let (tx, rx) = capture_channel(48_000, 2);
+            (Box::new(ToneSource::start(48_000, tx)), rx)
+        }
+        "system" => crossfeed_audio::system::start_system_capture()?,
+        _ => die("--source must be tone or system"),
+    };
+    let local = if a.has("no-local") { None } else { Some(a.str("output")) };
+    let handle = start_sender(
+        SenderOptions {
+            name: name.clone(),
+            port: a.num("port", DEFAULT_PORT as f64) as u16,
+            target_delay_ns: (a.num("delay", 150.0) * 1e6) as i64,
+            local_output: local,
+            local_offset_ns: (a.num("local-offset", 0.0) * 1e6) as i64,
+            local_gain: if a.has("mute") { 0.0 } else { 1.0 },
+            advertise: true,
+        },
+        rx,
+    )?;
+    println!("sending \"{name}\" on UDP {} · session {:08x} · {}", handle.port, handle.session, capture.description());
+    run_loop(a, |t| {
+        let peers = handle.peers();
+        print!("[{t:>5.0}s] {} receiver(s)", peers.len());
+        if let Some(s) = handle.local_stats() {
+            print!("  local: {}", state_str(s.state));
+        }
+        println!();
+        for p in peers {
+            match p.report {
+                Some(r) => println!(
+                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  lost {}  resync {}",
+                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.missing_frames, r.resyncs
+                ),
+                None => println!("        {:<24} (no report yet)", p.name),
+            }
+        }
+    });
+    drop(handle);
+    drop(capture);
+    Ok(())
+}
+
+pub fn receive(a: &Args) -> R {
+    let sender: SocketAddr = match a.str("sender") {
+        Some(s) if s.parse::<SocketAddr>().is_ok() => s.parse().unwrap(),
+        want => {
+            let senders: Vec<_> = browse(Duration::from_secs(2))?.into_iter().filter(|p| p.role == Role::Sender).collect();
+            let pick = match &want {
+                Some(w) => senders.iter().find(|p| p.name.to_lowercase().contains(&w.to_lowercase())),
+                None if senders.len() == 1 => senders.first(),
+                None if senders.is_empty() => None,
+                None => {
+                    for s in &senders {
+                        eprintln!("  {} {}", s.name, s.addr);
+                    }
+                    return Err("several senders found; pick one with --sender".into());
+                }
+            };
+            pick.ok_or("no sender found (use --sender IP:PORT to skip discovery)")?.addr
+        }
+    };
+    let route = match a.str("route").as_deref() {
+        None | Some("stereo") => Route::Stereo,
+        Some("left") => Route::LeftOnly,
+        Some("right") => Route::RightOnly,
+        _ => die("--route must be stereo, left or right"),
+    };
+    let h = start_receiver(ReceiverOptions {
+        name: a.str("name").unwrap_or_else(device_name),
+        sender,
+        output: a.str("output"),
+        route,
+        user_offset_ns: (a.num("offset", 0.0) * 1e6) as i64,
+        advertise: !a.has("no-advertise"),
+        gain: if a.has("mute") { 0.0 } else { 1.0 },
+    })?;
+    println!("receiving from {sender} · session {:08x} · output {} @ {} Hz", h.session, h.output_name, h.output_rate);
+    run_loop(a, |t| println!("[{t:>5.0}s] {}", line(&h.stats())));
+    Ok(())
+}
