@@ -114,6 +114,9 @@ pub struct DeviceConfig {
     /// Standard deviation of presentation-timestamp noise.
     pub timestamp_jitter_us: f64,
     pub user_offset_ms: f64,
+    /// Output underrun at (seconds, ms): from then on every frame reaches
+    /// the DAC this much later, and the driver's timestamps say so.
+    pub glitch: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +169,7 @@ impl SimConfig {
                     output_latency_ms: 6.0,
                     timestamp_jitter_us: 20.0,
                     user_offset_ms: 0.0,
+                    glitch: None,
                 },
                 DeviceConfig {
                     name: "wifi-44k1".into(),
@@ -178,6 +182,7 @@ impl SimConfig {
                     output_latency_ms: 14.0,
                     timestamp_jitter_us: 50.0,
                     user_offset_ms: 0.0,
+                    glitch: None,
                 },
             ],
         }
@@ -605,11 +610,15 @@ pub fn run(cfg: &SimConfig) -> SimReport {
                 let out_rate = d.cfg.output_rate as f64;
                 let period = d.cfg.period_frames;
                 let req_local = d.render_start_local + (k * period as u64) as f64 * 1e9 / out_rate;
-                let reported = req_local + d.cfg.output_latency_ms * 1e6 + rng.normal(d.cfg.timestamp_jitter_us * 1e3);
+                let shift = match d.cfg.glitch {
+                    Some((at, ms)) if t >= at * 1e9 => ms * 1e6,
+                    _ => 0.0,
+                };
+                let reported = req_local + shift + d.cfg.output_latency_ms * 1e6 + rng.normal(d.cfg.timestamp_jitter_us * 1e3);
                 d.rx.render(&mut d.buf, reported.round() as i64);
 
                 // True DAC emission of each frame.
-                let dac_local0 = req_local + (d.cfg.output_latency_ms + d.cfg.hidden_latency_ms) * 1e6;
+                let dac_local0 = req_local + shift + (d.cfg.output_latency_ms + d.cfg.hidden_latency_ms) * 1e6;
                 for j in 0..period {
                     let tau = d.clock.true_at(dac_local0 + j as f64 * 1e9 / out_rate);
                     // Stream time that should be audible at tau (the shared
@@ -789,6 +798,22 @@ mod tests {
         assert!(b.loss.recovered > 0);
         assert_eq!(b.stats.resyncs, 0);
         assert!(b.error.max_abs_us < 100.0, "{fixed}");
+    }
+
+    /// A 14.5 ms output underrun (seen on Windows/Realtek) must be corrected
+    /// within half a second, not slewed out over many seconds.
+    #[test]
+    fn recovers_quickly_from_output_glitch() {
+        let mut cfg = SimConfig::two_room_default();
+        cfg.duration_s = 25.0;
+        cfg.receivers[0].glitch = Some((12.0, 14.5));
+        let r = run(&cfg);
+        let d = &r.devices[0];
+        let after: Vec<f64> = d.series.iter().filter(|(t, _)| *t >= 12.5).map(|&(_, v)| v).collect();
+        let expected = ((25.0 - 12.5) / 0.05) as usize;
+        assert!(after.len() * 10 >= expected * 9, "only {} of ~{expected} windows measurable after the glitch", after.len());
+        let worst = after.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        assert!(worst < 100.0, "error {worst:.0} µs after recovery\n{r}");
     }
 
     /// The snapshot shows the hidden 3 ms as a real shift of the emitted audio.

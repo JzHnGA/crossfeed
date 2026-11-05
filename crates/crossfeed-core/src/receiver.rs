@@ -39,6 +39,9 @@ pub struct ReceiverConfig {
     pub max_correction_ppm: f64,
     /// Errors larger than this re-seek instead of slewing.
     pub resync_threshold_ns: i64,
+    /// A re-seek while playing crossfades from the old to the new position
+    /// over this long, so the jump is inaudible.
+    pub crossfade_ns: i64,
     /// Fade-in after a start or re-seek.
     pub fade_in_ns: i64,
 }
@@ -54,7 +57,10 @@ impl ReceiverConfig {
             extra_output_latency_ns: 0,
             correction_horizon_s: 1.0,
             max_correction_ppm: 1000.0,
-            resync_threshold_ns: 20_000_000,
+            // Slewing at ≤1000 ppm fixes 2 ms in ~2 s; anything larger
+            // (output underruns, device stalls) is re-seeked with a crossfade.
+            resync_threshold_ns: 2_000_000,
+            crossfade_ns: 8_000_000,
             fade_in_ns: 10_000_000,
         }
     }
@@ -201,6 +207,9 @@ pub struct Scheduler {
     pos: Option<f64>,
     frames_rendered: i64,
     fade: f32,
+    /// Old read position and frames left while crossfading after a re-seek.
+    xfade: Option<(f64, u32)>,
+    xfade_scratch: Vec<f32>,
     stats: ReceiverStats,
     frame_scratch: Vec<f32>,
 }
@@ -219,6 +228,8 @@ impl Scheduler {
             jb: JitterBuffer::new(cfg.channels, (cfg.stream_rate as usize) * 5),
             interp: SincInterpolator::for_step(step),
             frame_scratch: vec![0.0; cfg.channels],
+            xfade_scratch: vec![0.0; cfg.channels],
+            xfade: None,
             cfg,
             session: None,
             pos: None,
@@ -250,6 +261,7 @@ impl Scheduler {
 
     /// Call when the output device or its rate changes.
     pub fn reset_output(&mut self, output_rate: u32) {
+        self.xfade = None;
         self.cfg.output_rate = output_rate;
         self.output = WindowFit::new(512, output_rate as i64, 1e9 / output_rate as f64);
         self.interp = SincInterpolator::for_step(self.cfg.stream_rate as f64 / output_rate as f64);
@@ -261,6 +273,7 @@ impl Scheduler {
         self.stream.clear();
         self.jb.clear();
         self.pos = None;
+        self.xfade = None;
     }
 
     /// `samples` are interleaved, `p.frames * p.channels` long.
@@ -351,11 +364,17 @@ impl Scheduler {
                 self.stats.buffer_ms = (end - s0) / rate * 1e3;
                 return;
             }
-            if self.pos.is_some() {
-                self.stats.resyncs += 1;
+            match self.pos {
+                // Already playing: crossfade from where we were.
+                Some(old) if self.fade >= 1.0 => {
+                    self.stats.resyncs += 1;
+                    let frames = (self.cfg.crossfade_ns as f64 * self.cfg.output_rate as f64 / 1e9).max(1.0) as u32;
+                    self.xfade = Some((old, frames));
+                }
+                Some(_) => self.stats.resyncs += 1,
+                None => self.fade = 0.0,
             }
             self.pos = Some(s0);
-            self.fade = 0.0;
         }
         let mut pos = self.pos.unwrap();
 
@@ -367,10 +386,25 @@ impl Scheduler {
 
         let fade_inc = 1e9 / (self.cfg.fade_in_ns.max(1) as f32 * self.cfg.output_rate as f32);
         let mut missing = 0u64;
-        let (jb, interp, scratch) = (&self.jb, &self.interp, &mut self.frame_scratch);
+        let (jb, interp, scratch, xs) = (&self.jb, &self.interp, &mut self.frame_scratch, &mut self.xfade_scratch);
+        let xf_total = (self.cfg.crossfade_ns as f64 * self.cfg.output_rate as f64 / 1e9).max(1.0) as f32;
         for frame in out.chunks_exact_mut(ch) {
             if !interp.interpolate(pos, scratch, |k| jb.frame(k)) {
                 missing += 1;
+            }
+            if let Some((old, left)) = self.xfade.as_mut() {
+                // Equal-power crossfade: old position out, new position in.
+                interp.interpolate(*old, xs, |k| jb.frame(k));
+                let x = 1.0 - *left as f32 / xf_total;
+                let (g_new, g_old) = ((x * std::f32::consts::FRAC_PI_2).sin(), (x * std::f32::consts::FRAC_PI_2).cos());
+                for (s, o) in scratch.iter_mut().zip(xs.iter()) {
+                    *s = *s * g_new + o * g_old;
+                }
+                *old += step;
+                *left -= 1;
+                if *left == 0 {
+                    self.xfade = None;
+                }
             }
             if self.fade < 1.0 {
                 self.fade = (self.fade + fade_inc).min(1.0);
