@@ -107,6 +107,7 @@ pub fn send(a: &Args) -> R {
             (Box::new(ToneSource::start(48_000, tx)), rx)
         }
         "system" => crossfeed_audio::system::start_system_capture()?,
+        #[cfg(target_os = "macos")]
         "hal" => crossfeed_audio::system::start_hal_capture()?,
         _ => die("--source must be tone, system or hal"),
     };
