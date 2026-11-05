@@ -9,7 +9,12 @@ app/.svelte-kit/
 *.log
 
 # Tauri generated
-app/src-tauri/gen/
+app/src-tauri/gen/*
+!app/src-tauri/gen/apple/
+app/src-tauri/gen/apple/build/
+app/src-tauri/gen/apple/Externals/
+app/src-tauri/gen/apple/Pods/
+app/src-tauri/gen/apple/*.xcworkspace/xcuserdata/
 app/src-tauri/target/
 
 # Xcode / Apple

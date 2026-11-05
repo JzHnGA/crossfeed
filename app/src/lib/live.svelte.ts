@@ -2,6 +2,8 @@
 import { liveApi, inApp, NotInTauriError, type LiveDevice, type LivePeer, type LiveStatus } from "./api";
 
 export const live = $state({
+  /** iOS cannot capture other apps' audio: receive only. */
+  canSend: true,
   outputs: [] as import("./api").OutputItem[],
   status: null as LiveStatus | null,
   peers: [] as LivePeer[],
@@ -78,7 +80,19 @@ async function poll() {
   }
 }
 
+let platformChecked = false;
+async function checkPlatform() {
+  if (platformChecked) return;
+  platformChecked = true;
+  const info = await import("./api").then((m) => m.appInfo()).catch(() => null);
+  if (info?.os === "ios" || info?.os === "android") {
+    live.canSend = false;
+    live.tab = "receive";
+  }
+}
+
 export function startPolling() {
+  checkPlatform();
   if (timer || !inApp()) {
     live.notTauri = !inApp();
     return;

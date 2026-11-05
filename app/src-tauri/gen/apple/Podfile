@@ -1,0 +1,3 @@
+target 'crossfeed-app_iOS' do
+  platform :ios, '16.0'
+end

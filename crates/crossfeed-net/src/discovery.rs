@@ -56,6 +56,11 @@ pub struct Advert {
 
 impl Advert {
     pub fn register(name: &str, role: Role, port: u16) -> Result<Self, Error> {
+        // iOS: raw multicast needs an Apple entitlement and nothing browses
+        // for receivers, so iOS receivers do not advertise.
+        if cfg!(target_os = "ios") {
+            return Err("advertising is not used on iOS".into());
+        }
         let daemon = ServiceDaemon::new()?;
         let instance = format!("{name} ({})", role.as_str());
         let host = format!("{}.local.", name.replace([' ', '.'], "-"));
@@ -63,7 +68,7 @@ impl Advert {
             ("role", role.as_str()),
             ("name", name),
             ("os", std::env::consts::OS),
-            ("v", "6"),
+            ("v", "7"),
         ];
         let info = ServiceInfo::new(SERVICE, &instance, &host, "", port, &props[..])?.enable_addr_auto();
         let fullname = info.get_fullname().to_string();
@@ -83,6 +88,14 @@ impl Drop for Advert {
 
 /// Browse for `wait`, returning every resolved peer (IPv4 preferred).
 pub fn browse(wait: Duration) -> Result<Vec<Peer>, Error> {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    if std::env::var_os("CROSSFEED_MDNS_SD").is_none() {
+        return crate::bonjour::browse(SERVICE, wait);
+    }
+    browse_mdns(wait)
+}
+
+fn browse_mdns(wait: Duration) -> Result<Vec<Peer>, Error> {
     let daemon = ServiceDaemon::new()?;
     let rx = daemon.browse(SERVICE)?;
     let deadline = Instant::now() + wait;

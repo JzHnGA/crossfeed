@@ -159,6 +159,31 @@ often under-report latency — trim such devices earlier (the app offers
 −150 ms as a starting point); mic calibration (milestone 5) will measure it. **Simulation** mode keeps the
 ground-truth spectrogram view.
 
+## iOS receiver
+
+iPhone and iPad build as a **receive-only** app: iOS does not let apps capture
+other apps' audio, so they can't send. The iOS target adds:
+
+* an `AVAudioSession` with the `playback` category (plays with the screen
+  locked, ignores the silent switch) plus the `audio` background mode;
+* Bonjour discovery through Apple's `DNSService*` API (raw multicast sockets
+  need a special entitlement that Apple grants case-by-case; the system
+  Bonjour service only needs `NSBonjourServices` + `NSLocalNetworkUsageDescription`);
+* the `AVFAudio` + `AudioToolbox` frameworks, which cpal needs and Tauri's
+  generated project does not link by default.
+
+Build for the simulator with `scripts/ios-build.sh`, or manually:
+
+```sh
+cd app
+npx tauri ios init --ci      # once; then fix the Podfile's macOS target
+npm run build
+rm -rf src-tauri/gen/apple/assets && mkdir -p src-tauri/gen/apple/assets && cp -R dist/. src-tauri/gen/apple/assets/
+npx tauri ios build --debug --target aarch64-sim
+```
+
+A real device needs a signing team in Xcode (milestone 6).
+
 ## Running the app
 
 ```sh
@@ -176,6 +201,7 @@ Requires Rust 1.80+, Node 20+, Xcode (macOS/iOS). macOS senders need 14.2+
 1. ~~Sync engine + simulator~~ ✔
 2. ~~Capture (macOS process tap, Windows WASAPI loopback), playback, UDP transport, mDNS discovery~~ ✔
 3. ~~Desktop app wired to real sessions, pairing + encryption~~ ✔
+4. ~~iOS receiver (simulator)~~ ✔
 4. iOS receiver (background audio, local-network permission)
 5. Microphone auto-calibration
 6. Hardening, signing, installers, CI on Windows

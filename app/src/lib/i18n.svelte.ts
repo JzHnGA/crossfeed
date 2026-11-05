@@ -158,6 +158,7 @@ const en = {
   "delay.auto": "Auto",
   "delay.autoHelp": "Grows to cover the slowest device (e.g. Bluetooth); the slider sets the minimum.",
   "delay.raised": "Raised to {ms} ms for {why}",
+  "live.receiveOnly": "This device receives: iOS does not let apps capture other apps' audio. Pick a sender below and enter its code.",
   "error.notTauri": "Open Crossfeed as an app to run the engine. The browser preview has no engine.",
   "error.generic": "Simulation failed",
 
@@ -322,6 +323,7 @@ const zh: Record<Key, string> = {
   "delay.auto": "自动",
   "delay.autoHelp": "自动增大以覆盖最慢的设备（如蓝牙）；滑块设置最小值。",
   "delay.raised": "已为 {why} 提高到 {ms} ms",
+  "live.receiveOnly": "本设备作为接收端：iOS 不允许应用采集其他应用的声音。请在下方选择发送端并输入配对码。",
   "error.notTauri": "请以应用方式打开 Crossfeed 来运行引擎。浏览器预览不包含引擎。",
   "error.generic": "模拟失败",
 

@@ -63,10 +63,14 @@
     <dt>{t("live.output")}</dt><dd>{live.status.localOutput ?? "—"}</dd>
   </dl>
 {:else}
+  {#if !live.canSend}
+    <p class="help">{t("live.receiveOnly")}</p>
+  {:else}
   <div class="seg" role="tablist" aria-label={t("live.role")}>
     <button role="tab" aria-selected={live.tab === "send"} class:on={live.tab === "send"} onclick={() => (live.tab = "send")}>{t("live.send")}</button>
     <button role="tab" aria-selected={live.tab === "receive"} class:on={live.tab === "receive"} onclick={() => { live.tab = "receive"; scan(); }}>{t("live.receive")}</button>
   </div>
+  {/if}
 
   {#if live.tab === "send"}
     <p class="help">{t("live.sendHelp")}</p>

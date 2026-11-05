@@ -1,6 +1,8 @@
 //! Crossfeed transport. Plain unicast UDP on the local network (milestone 2
 //! is unauthenticated and unencrypted by design; pairing lands in M3).
 
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod bonjour;
 pub mod discovery;
 pub mod level;
 pub mod playback;

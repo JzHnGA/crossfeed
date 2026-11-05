@@ -57,6 +57,8 @@ pub fn list_outputs() -> Result<Vec<String>, Error> {
 /// Open the default output, or the first whose name contains `name`
 /// (case-insensitive).
 pub fn open_output(name: Option<&str>) -> Result<OutputDevice, Error> {
+    #[cfg(target_os = "ios")]
+    crate::ios_session::activate()?;
     let host = cpal::default_host();
     let device = match name {
         None => host.default_output_device().ok_or("no default output device")?,
