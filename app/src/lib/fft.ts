@@ -36,39 +36,49 @@ function fftInPlace(re: Float64Array, im: Float64Array) {
 }
 
 export interface Spectrogram {
-  /** dB values, column-major: columns × bins. */
-  db: Float32Array;
+  /** 0–1 levels, column-major: columns × rows (row 0 = lowest frequency). */
+  v: Float32Array;
   columns: number;
-  bins: number;
-  /** Time (s, relative to the signal start) at the centre of column c is c·hop/rate. */
+  rows: number;
+  /** Time of column 0's centre and column spacing, in samples. */
+  firstCentre: number;
   hop: number;
-  binHz: number;
 }
 
 /**
- * STFT with a Hann window. Columns are centred on sample c·hop (zero-padded
- * at the edges) so column c lines up with time c·hop / rate exactly.
+ * STFT with a Hann window, only where the window lies fully inside the
+ * signal (no zero-padding "wings" at the edges), resampled onto `rows`
+ * linear frequency rows from 0 to `hiHz`.
  */
-export function spectrogram(x: ArrayLike<number>, rate: number, size = 128, hop = 8, maxHz = 8000): Spectrogram {
-  const columns = Math.floor(x.length / hop);
-  const bins = Math.min(size / 2, Math.ceil(maxHz / (rate / size)) + 1);
-  const db = new Float32Array(columns * bins);
+export function spectrogram(
+  x: ArrayLike<number>,
+  rate: number,
+  { size = 256, hop = 4, rows = 48, hiHz = 8000, floorDb = -54, ceilDb = -10 } = {},
+): Spectrogram {
+  const columns = Math.max(0, Math.floor((x.length - size) / hop) + 1);
+  const v = new Float32Array(columns * rows);
   const win = new Float64Array(size).map((_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1)));
-  const norm = size / 4; // Hann coherent gain × N/2 → unit sine ≈ 0 dB
+  const norm = size / 4;
   const re = new Float64Array(size);
   const im = new Float64Array(size);
+  const binHz = rate / size;
+  const mag = new Float64Array(size / 2);
+  const rowBin = Array.from({ length: rows }, (_, r) => (((r + 0.5) / rows) * hiHz) / binHz);
   for (let c = 0; c < columns; c++) {
-    const centre = c * hop;
+    const o = c * hop;
     for (let i = 0; i < size; i++) {
-      const k = centre - size / 2 + i;
-      re[i] = k >= 0 && k < x.length ? x[k] * win[i] : 0;
+      re[i] = x[o + i] * win[i];
       im[i] = 0;
     }
     fftInPlace(re, im);
-    for (let b = 0; b < bins; b++) {
-      const mag = Math.hypot(re[b], im[b]) / norm;
-      db[c * bins + b] = 20 * Math.log10(mag + 1e-9);
+    for (let b = 0; b < size / 2; b++) mag[b] = Math.hypot(re[b], im[b]) / norm;
+    for (let r = 0; r < rows; r++) {
+      const fb = rowBin[r];
+      const b0 = Math.min(size / 2 - 2, Math.floor(fb));
+      const m = mag[b0] + (mag[b0 + 1] - mag[b0]) * (fb - b0);
+      const db = 20 * Math.log10(m + 1e-9);
+      v[c * rows + r] = Math.min(1, Math.max(0, (db - floorDb) / (ceilDb - floorDb)));
     }
   }
-  return { db, columns, bins, hop, binHz: rate / size };
+  return { v, columns, rows, firstCentre: size / 2, hop };
 }

@@ -100,6 +100,12 @@ fn pair_stream_and_control_over_loopback() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(sender.source_spectrum().iter().any(|&b| b > 100), "no source spectrum");
+    sender.set_peer_channel(peer.addr, crossfeed_core::packet::Channel::Left).unwrap();
+    let t = Instant::now();
+    while sender.peers()[0].report.unwrap().channel != crossfeed_core::packet::Channel::Left {
+        assert!(t.elapsed() < Duration::from_secs(2), "remote channel not applied");
+        std::thread::sleep(Duration::from_millis(30));
+    }
     drop(rx);
     let t = Instant::now();
     while !sender.peers().is_empty() {

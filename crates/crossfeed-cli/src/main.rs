@@ -18,7 +18,8 @@ crossfeed <command> [options]
            [--output NAME] [--local-offset MS] [--name NAME] [--code 6DIGITS]
                                             capture and stream; plays locally in sync
   receive  [--code 6DIGITS] [--sender NAME|IP:PORT] [--output NAME] [--offset MS]
-           [--route stereo|left|right] [--name NAME] [--no-recovery]
+           [--route stereo|left|right] [--channel stereo|left|right|mono]
+           [--name NAME] [--no-recovery]
            [--test-outage-ms MS --test-outage-every S]   simulate Wi-Fi outages
                                             play a sender's stream in sync
   outputs                                   list output devices

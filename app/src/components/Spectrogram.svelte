@@ -22,12 +22,12 @@
   let canvas: HTMLCanvasElement | undefined = $state();
   let themeTick = $state(0);
 
-  const FLOOR_DB = -54;
-  const CEIL_DB = -10;
-
   let spec = $derived(spectrogram(samples, sampleRate));
   let durS = $derived(samples.length / sampleRate);
   let pct = (s: number) => ((s - startS) / durS) * 100;
+  // The canvas covers only the columns with a full analysis window.
+  let canvasLeft = $derived(((spec.firstCentre - spec.hop / 2) / samples.length) * 100);
+  let canvasWidth = $derived(((spec.columns * spec.hop) / samples.length) * 100);
 
   function rgb(v: string): [number, number, number] {
     const probe = document.createElement("span");
@@ -41,18 +41,17 @@
   $effect(() => {
     void themeTick;
     if (!canvas) return;
-    const { db, columns, bins } = spec;
-    // Colour ramp: neutral ground → measured-data blue → strong text.
+    const { v, columns, rows } = spec;
     const stops = [rgb("var(--surface-void)"), rgb("var(--data)"), rgb("var(--text-strong)")];
     canvas.width = columns;
-    canvas.height = bins;
+    canvas.height = rows;
     const ctx = canvas.getContext("2d")!;
-    const img = ctx.createImageData(columns, bins);
+    const img = ctx.createImageData(columns, rows);
     for (let c = 0; c < columns; c++) {
-      for (let b = 0; b < bins; b++) {
-        const v = Math.min(1, Math.max(0, (db[c * bins + b] - FLOOR_DB) / (CEIL_DB - FLOOR_DB)));
-        const [lo, hi, f] = v < 0.6 ? [stops[0], stops[1], v / 0.6] : [stops[1], stops[2], (v - 0.6) / 0.4];
-        const o = ((bins - 1 - b) * columns + c) * 4; // low frequencies at the bottom
+      for (let r = 0; r < rows; r++) {
+        const x = v[c * rows + r];
+        const [lo, hi, f] = x < 0.6 ? [stops[0], stops[1], x / 0.6] : [stops[1], stops[2], (x - 0.6) / 0.4];
+        const o = ((rows - 1 - r) * columns + c) * 4; // low frequencies at the bottom
         img.data[o] = lo[0] + (hi[0] - lo[0]) * f;
         img.data[o + 1] = lo[1] + (hi[1] - lo[1]) * f;
         img.data[o + 2] = lo[2] + (hi[2] - lo[2]) * f;
@@ -78,7 +77,7 @@
 </script>
 
 <div class="spec {level}" style:height="{height}px" role="img" aria-label={label}>
-  <canvas bind:this={canvas}></canvas>
+  <canvas bind:this={canvas} style:left="{canvasLeft}%" style:width="{canvasWidth}%"></canvas>
   <span class="ideal" style:left="{pct(0)}%" aria-hidden="true"></span>
   {#if showGap && actualS !== null}
     <span
@@ -101,10 +100,10 @@
     overflow: hidden;
   }
   canvas {
+    position: absolute;
+    top: 0;
     display: block;
-    width: 100%;
     height: 100%;
-    image-rendering: auto;
   }
   /* Shared schedule: where every device should be */
   .ideal {

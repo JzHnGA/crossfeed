@@ -95,7 +95,14 @@ export interface LiveDevice {
   muted: boolean;
   /** 24 log bands, 40 Hz – 16 kHz, 0–255 (0 = −72 dBFS). */
   spectrum: number[];
+  /** 0 stereo, 1 left, 2 right, 3 mono. */
+  channel: number;
   series: [number, number][];
+}
+
+export interface Spectra {
+  source: number[] | null;
+  devices: { id: string; bands: number[]; muted: boolean }[];
 }
 
 export interface LiveStatus {
@@ -137,5 +144,7 @@ export const liveApi = {
   status: async () => (need(), invoke<LiveStatus>("live_status")),
   setOffset: async (id: string, ms: number) => (need(), invoke<void>("live_set_offset", { id, ms })),
   setVolume: async (id: string, volume: number, muted: boolean) => (need(), invoke<void>("live_set_volume", { id, volume, muted })),
+  setChannel: async (id: string, channel: number) => (need(), invoke<void>("live_set_channel", { id, channel })),
+  spectra: async () => (need(), invoke<Spectra>("live_spectra")),
   setDelay: async (ms: number) => (need(), invoke<void>("live_set_delay", { ms })),
 };

@@ -27,6 +27,9 @@ fn main() {
     tx.set_offset(remote.clone(), -3.0).expect("remote offset");
     tx.set_volume(remote, 0.6, false).expect("remote volume");
     tx.set_volume("local".into(), 0.8, true).expect("local volume");
+    tx.set_channel(st.devices[0].id.clone(), 2).expect("remote channel");
+    let sp = tx.spectra();
+    println!("  [spectra] source max {} · {} device frames", sp.source.unwrap().iter().max().unwrap(), sp.devices.len());
     tx.set_offset("local".into(), 1.5).expect("local offset");
     tx.set_delay(250.0).expect("delay");
     std::thread::sleep(Duration::from_secs(2));

@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crossfeed_audio::{capture_channel, Capture, Route, ToneSource};
+use crossfeed_core::packet::Channel;
 use crossfeed_core::{ReceiverStats, SyncState};
 use crossfeed_net::{device_name, start_receiver, start_sender, ReceiverHandle, ReceiverOptions, SenderHandle, SenderOptions, DEFAULT_PORT};
 use serde::{Deserialize, Serialize};
@@ -77,7 +78,25 @@ pub struct LiveDevice {
     pub muted: bool,
     /// What this device is playing, 24 log bands, 0–255.
     pub spectrum: Vec<u8>,
+    /// 0 stereo, 1 left, 2 right, 3 mono.
+    pub channel: u8,
     pub series: Vec<(f64, f64)>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SpectrumFrame {
+    pub id: String,
+    pub bands: Vec<u8>,
+    pub muted: bool,
+}
+
+/// Lightweight, polled ~15×/s for smooth spectrum display.
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Spectra {
+    pub source: Option<Vec<u8>>,
+    pub devices: Vec<SpectrumFrame>,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -123,6 +142,8 @@ enum Cmd {
     Offset(String, f64, Reply<Result<(), String>>),
     Delay(f64, Reply<Result<(), String>>),
     Volume(String, f32, bool, Reply<Result<(), String>>),
+    Channel(String, u8, Reply<Result<(), String>>),
+    Spectra(Reply<Spectra>),
 }
 
 pub struct LiveService {
@@ -165,6 +186,12 @@ impl LiveService {
     }
     pub fn set_volume(&self, id: String, volume: f32, muted: bool) -> Result<(), String> {
         self.call(|t| Cmd::Volume(id, volume, muted, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn set_channel(&self, id: String, channel: u8) -> Result<(), String> {
+        self.call(|t| Cmd::Channel(id, channel, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn spectra(&self) -> Spectra {
+        self.call(Cmd::Spectra).unwrap_or_default()
     }
     pub fn set_delay(&self, ms: f64) -> Result<(), String> {
         self.call(|t| Cmd::Delay(ms, t)).unwrap_or_else(|| Err("live service stopped".into()))
@@ -318,6 +345,46 @@ impl Actor {
                 };
                 let _ = reply.send(r);
             }
+            Cmd::Channel(id, c, reply) => {
+                let c = Channel::from_u8(c);
+                let r = match &self.session {
+                    Session::Sender { handle, .. } if id == "local" => {
+                        handle.set_local_channel(c);
+                        Ok(())
+                    }
+                    Session::Sender { handle, .. } => match id.parse::<SocketAddr>() {
+                        Ok(addr) => handle.set_peer_channel(addr, c).map_err(|e| e.to_string()),
+                        Err(_) => Err(format!("unknown device {id}")),
+                    },
+                    Session::Receiver { handle, .. } => {
+                        handle.set_channel(c);
+                        Ok(())
+                    }
+                    Session::Idle => Err("no live session".into()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Spectra(reply) => {
+                let s = match &self.session {
+                    Session::Idle => Spectra::default(),
+                    Session::Sender { handle, .. } => {
+                        let mut devices: Vec<SpectrumFrame> = handle
+                            .peers()
+                            .into_iter()
+                            .filter_map(|p| p.report.map(|r| SpectrumFrame { id: p.addr.to_string(), bands: r.spectrum.to_vec(), muted: r.muted }))
+                            .collect();
+                        if let (Some(b), Some((_, m))) = (handle.local_spectrum(), handle.local_volume()) {
+                            devices.push(SpectrumFrame { id: "local".into(), bands: b.to_vec(), muted: m });
+                        }
+                        Spectra { source: Some(handle.source_spectrum().to_vec()), devices }
+                    }
+                    Session::Receiver { handle, .. } => Spectra {
+                        source: None,
+                        devices: vec![SpectrumFrame { id: "self".into(), bands: handle.spectrum().to_vec(), muted: handle.volume().1 }],
+                    },
+                };
+                let _ = reply.send(s);
+            }
             Cmd::Delay(ms, reply) => {
                 let r = match &self.session {
                     Session::Sender { handle, .. } => {
@@ -387,6 +454,7 @@ impl Actor {
                     d.offset_ms = *local_offset_ms;
                     (d.volume, d.muted) = handle.local_volume().unwrap_or((1.0, false));
                     d.spectrum = handle.local_spectrum().map(|b| b.to_vec()).unwrap_or_default();
+                    d.channel = handle.local_channel() as u8;
                     d
                 });
                 let mut v = Vec::new();
@@ -408,6 +476,7 @@ impl Actor {
                         d.volume = r.volume;
                         d.muted = r.muted;
                         d.spectrum = r.spectrum.to_vec();
+                        d.channel = r.channel as u8;
                     }
                     v.push(d);
                 }
@@ -421,6 +490,7 @@ impl Actor {
                 d.offset_ms = handle.user_offset_ns() as f64 / 1e6;
                 (d.volume, d.muted) = handle.volume();
                 d.spectrum = handle.spectrum().to_vec();
+                d.channel = handle.channel() as u8;
                 (None, vec![d])
             }
         }

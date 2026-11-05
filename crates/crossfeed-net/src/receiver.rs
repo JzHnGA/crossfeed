@@ -57,7 +57,8 @@ pub struct ReceiverHandle {
 
 const CLOCK_INTERVAL: Duration = Duration::from_millis(25);
 const SUBSCRIBE_INTERVAL: Duration = Duration::from_secs(1);
-const REPORT_INTERVAL: Duration = Duration::from_millis(200);
+/// Reports carry the spectrum display, so 10 Hz keeps it lively.
+const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 
 pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     let socket = sock::udp(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))?;
@@ -184,6 +185,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         }
                     }
                     Ok(Message::SetVolume { volume, muted, .. }) => lvl.set(volume, muted),
+                    Ok(Message::SetChannel { channel, .. }) => lvl.set_channel(channel),
                     Ok(Message::SetOffset { offset_ns: ns, .. }) => {
                         offset_ns.store(ns, Ordering::Relaxed);
                         net.lock().unwrap().set_user_offset_ns(ns);
@@ -235,6 +237,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     report.volume = lvl.volume();
                     report.muted = lvl.muted();
                     report.spectrum = lvl.bands();
+                    report.channel = lvl.channel();
                     send(Message::Report { session, report }, &mut out);
                 }
                 std::thread::sleep(CLOCK_INTERVAL);
@@ -272,6 +275,7 @@ pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Repor
         volume: 1.0,
         muted: false,
         spectrum: [0; crossfeed_core::spectrum::BANDS],
+        channel: Default::default(),
     }
 }
 
@@ -291,6 +295,14 @@ impl ReceiverHandle {
 
     pub fn set_volume(&self, volume: f32, muted: bool) {
         self.level.set(volume, muted);
+    }
+
+    pub fn set_channel(&self, c: crossfeed_core::packet::Channel) {
+        self.level.set_channel(c);
+    }
+
+    pub fn channel(&self) -> crossfeed_core::packet::Channel {
+        self.level.channel()
     }
 
     pub fn volume(&self) -> (f32, bool) {

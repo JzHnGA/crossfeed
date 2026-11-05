@@ -211,6 +211,16 @@ pub fn receive(a: &Args) -> R {
         }),
         recovery: !a.has("no-recovery"),
     })?;
+    if let Some(c) = a.str("channel") {
+        use crossfeed_core::packet::Channel;
+        h.set_channel(match c.as_str() {
+            "left" => Channel::Left,
+            "right" => Channel::Right,
+            "mono" => Channel::Mono,
+            "stereo" => Channel::Stereo,
+            _ => die("--channel must be stereo, left, right or mono"),
+        });
+    }
     println!("receiving from {sender} · session {:08x} · output {} @ {} Hz", h.session, h.output_name, h.output_rate);
     run_loop(a, |t| {
         let l = h.loss_stats();

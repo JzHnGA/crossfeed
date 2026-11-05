@@ -1,10 +1,13 @@
 <script lang="ts">
   // Session stage. Real connections only: sender → each receiver, drawn as
   // right-angle runs (industrial flow). A link's treatment is that receiver's
-  // measured state: flowing when in sync, yellow near the limit, red beyond.
+  // measured state. Every node can be dragged to where the device physically
+  // is; the listener marker shows where you sit. In room mode a device left
+  // of the listener plays the left channel, right of it the right channel.
   import type { DeviceView } from "../lib/view";
   import { level, formatUs, SYNC_TOLERANCE_US, type Level } from "../lib/levels";
   import { t } from "../lib/i18n.svelte";
+  import { room, setPos, setListener, channelFromPosition, effectiveChannel, channelShort } from "../lib/room.svelte";
   import Readout from "./Readout.svelte";
   import SpectrumBars from "./SpectrumBars.svelte";
 
@@ -16,35 +19,77 @@
     /** This device is a receiver: the sender node is remote. */
     remoteSender?: boolean;
     showSender?: boolean;
-    /** Spectrum of the source (what everyone plays). */
-    senderSpectrum?: number[] | null;
+    /** Live spectrum ids: draw level bars. */
+    liveBars?: boolean;
     /** Sender node can be selected (it holds this device's own speakers). */
     senderKey?: string | null;
-    senderMuted?: boolean;
     emptyTitle: string;
     emptyHelp: string;
     onselect: (key: string) => void;
+    /** Channel each device would get from its position (by device name). */
+    onchannels?: (byName: Record<string, number>) => void;
   }
-  let { devices, selected, stale, senderName, remoteSender = false, showSender = true, senderSpectrum = null, senderKey = null, senderMuted = false, emptyTitle, emptyHelp, onselect }: Props = $props();
+  let { devices, selected, stale, senderName, remoteSender = false, showSender = true, liveBars = false, senderKey = null, emptyTitle, emptyHelp, onselect, onchannels }: Props = $props();
   let selIndex = $derived(devices.findIndex((d) => d.key === selected));
 
   let w = $state(800);
   let h = $state(480);
 
   const NODE = 22; // receiver node radius
-  let sx = $derived(Math.max(56, w * 0.14));
-  let sy = $derived(h / 2);
-  let rx = $derived(Math.min(w * 0.52, w - 260));
-  let jx = $derived(sx + (rx - sx) * 0.45);
-  let ry = (i: number, n: number) => (h * (i + 1)) / (n + 1);
+  // Default (tree) placement.
+  let dsx = $derived(Math.max(56, w * 0.14));
+  let rxDefault = $derived(Math.min(w * 0.52, w - 260));
+  let ryDefault = (i: number, n: number) => (h * (i + 1)) / (n + 1);
+
+  // Live drag positions (pixels) override the saved fractions while dragging.
+  let drag = $state<{ name: string; x: number; y: number } | null>(null);
+
+  function at(name: string, fx: number, fy: number) {
+    if (drag?.name === name) return { x: drag.x, y: drag.y };
+    const p = room.pos[name];
+    return p ? { x: p.x * w, y: p.y * h } : { x: fx, y: fy };
+  }
+  const LISTENER = "\u0000listener";
+  let sender = $derived(at("sender:" + senderName, dsx, h / 2));
+  let listener = $derived(
+    drag?.name === LISTENER ? { x: drag.x, y: drag.y } : room.listener ? { x: room.listener.x * w, y: room.listener.y * h } : { x: w * 0.36, y: h * 0.84 },
+  );
+  let nodes = $derived(
+    devices.map((d, i) => {
+      const p = at(d.name, rxDefault, ryDefault(i, devices.length));
+      return { x: Math.min(p.x, w - 270), y: Math.min(Math.max(p.y, 30), h - 30) };
+    }),
+  );
+
+  let fromPos = $derived.by(() => {
+    const m: Record<string, number> = {};
+    const lx = listener.x / w;
+    devices.forEach((d, i) => (m[d.name] = channelFromPosition(nodes[i].x / w, lx)));
+    if (showSender) m[senderName] = channelFromPosition(sender.x / w, lx);
+    return m;
+  });
+  $effect(() => onchannels?.(fromPos));
+
+  function chip(name: string): string | null {
+    const c = effectiveChannel(name, fromPos[name]);
+    return room.spatial || c !== 0 ? channelShort(c) : null;
+  }
 
   function devLevel(d: DeviceView): Level {
     return level(d.maxErrorUs, SYNC_TOLERANCE_US);
   }
 
-  function linkPath(i: number, n: number) {
-    const y = ry(i, n);
-    return `M${jx} ${sy} V${y} H${rx - NODE}`;
+  /** Right-angle run from the sender to a node, whichever side it is on. */
+  function linkPath(x: number, y: number) {
+    const { x: sx, y: sy } = sender;
+    if (Math.abs(x - sx) < 70) {
+      const s = y > sy ? 1 : -1;
+      const my = (sy + y) / 2;
+      return `M${sx} ${sy + s * 32} V${my} H${x} V${y - s * NODE}`;
+    }
+    const s = x > sx ? 1 : -1;
+    const mx = (sx + x) / 2;
+    return `M${sx + s * 32} ${sy} H${mx} V${y} H${x - s * NODE}`;
   }
 
   function stateText(d: DeviceView): string {
@@ -65,50 +110,109 @@
       onselect(devices[(i - 1 + n) % n].key);
     }
   }
+
+  // ── Dragging: press and move > 4 px drags; otherwise it is a click. ──
+  let press: { name: string; ox: number; oy: number; px: number; py: number; moved: boolean; onclick?: () => void } | null = null;
+  let stageEl: HTMLDivElement | undefined = $state();
+  /** Receivers keep room for their labels on the right. */
+  const RX_RIGHT = 270;
+  let rightLimit = 30;
+  const clampX = (x: number) => Math.min(w - rightLimit, Math.max(30, x));
+  const clampY = (y: number) => Math.min(h - 30, Math.max(30, y));
+
+  function down(e: PointerEvent, name: string, pos: { x: number; y: number }, onclick?: () => void, right = 30) {
+    if (e.button !== 0) return;
+    rightLimit = right;
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    press = { name, ox: pos.x, oy: pos.y, px: e.clientX, py: e.clientY, moved: false, onclick };
+  }
+  function move(e: PointerEvent) {
+    if (!press) return;
+    const dx = e.clientX - press.px, dy = e.clientY - press.py;
+    if (!press.moved && Math.hypot(dx, dy) < 4) return;
+    press.moved = true;
+    drag = { name: press.name, x: clampX(press.ox + dx), y: clampY(press.oy + dy) };
+  }
+  function up() {
+    if (!press) return;
+    if (press.moved && drag) {
+      if (press.name === LISTENER) setListener(drag.x / w, drag.y / h);
+      else setPos(press.name, drag.x / w, drag.y / h);
+    } else press.onclick?.();
+    press = null;
+    drag = null;
+  }
+  /** Keyboard / assistive click (pointer clicks are handled in `up`). */
+  function keyClick(e: MouseEvent, f: () => void) {
+    if (e.detail === 0) f();
+  }
 </script>
 
-<div class="stage" bind:clientWidth={w} bind:clientHeight={h}>
-  <svg width={w} height={h} aria-hidden="true">
-    {#if devices.length}<path d="M{sx + 30} {sy} H{jx}" class="link trunk" />{/if}
+<div class="stage" bind:this={stageEl} bind:clientWidth={w} bind:clientHeight={h} onpointermove={move} onpointerup={up} onpointercancel={up} role="presentation">
+  <svg class="wires" width={w} height={h} aria-hidden="true">
+    {#if room.spatial}
+      <line x1={listener.x} x2={listener.x} y1="0" y2={h} class="divide" />
+      <text x={listener.x - 14} y="28" text-anchor="end" class="side">L</text>
+      <text x={listener.x + 14} y="28" class="side">R</text>
+    {/if}
     {#each devices as d, i (d.key)}
       {@const lv = devLevel(d)}
-      <path d={linkPath(i, devices.length)} class="link base" />
-      <path
-        d={linkPath(i, devices.length)}
-        class="link {stale ? 'stale' : lv}"
-        class:flow={!stale && lv === "normal"}
-        class:sel={selected === d.key}
-      />
+      {@const p = nodes[i]}
+      <path d={linkPath(p.x, p.y)} class="link base" />
+      <path d={linkPath(p.x, p.y)} class="link {stale ? 'stale' : lv}" class:flow={!stale && lv === "normal"} class:sel={selected === d.key} />
     {/each}
   </svg>
 
+  <!-- Listener: where you sit -->
+  <div
+    class="listener"
+    class:dragging={drag?.name === LISTENER}
+    style:left="{listener.x}px"
+    style:top="{listener.y}px"
+    onpointerdown={(e) => down(e, LISTENER, listener)}
+    role="img"
+    aria-label={t("room.listener")}
+    title={t("room.listenerHelp")}
+  >
+    <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+      <path d="M17 3 L21 9 H13 Z" fill="currentColor" />
+      <circle cx="17" cy="19" r="9" fill="none" stroke="currentColor" stroke-width="2" />
+      <rect x="5" y="16" width="3" height="7" fill="currentColor" />
+      <rect x="26" y="16" width="3" height="7" fill="currentColor" />
+    </svg>
+    <span class="micro">{t("room.you")}</span>
+  </div>
+
   <!-- Sender -->
   {#if showSender}
-  <svelte:element
-    this={senderKey ? "button" : "div"}
-    class="sender"
-    class:pick={!!senderKey}
-    class:sel={!!senderKey && selected === senderKey}
-    style:left="{sx}px"
-    style:top="{sy}px"
-    onclick={() => senderKey && onselect(senderKey)}
-    aria-pressed={senderKey ? selected === senderKey : undefined}
-    aria-label={senderKey ? `${t("stage.sender")} ${senderName}` : undefined}
-    role={senderKey ? undefined : "group"}
-  >
-    <span class="sender-node" aria-hidden="true"></span>
-    <span class="sender-label">
-      <span class="micro">{t("stage.sender")}{remoteSender ? "" : " · " + t("live.thisDevice")}</span>
-      <span class="sender-name">{senderName}</span>
-      {#if senderSpectrum}
-        <span class="sender-bars"><SpectrumBars bands={senderSpectrum} muted={senderMuted} width={96} height={18} label={t("live.sourceSpectrum")} /></span>
-      {/if}
-    </span>
-  </svelte:element>
+    {@const sc = chip(senderName)}
+    <svelte:element
+      this={senderKey ? "button" : "div"}
+      class="sender"
+      class:pick={!!senderKey}
+      class:sel={!!senderKey && selected === senderKey}
+      class:dragging={drag?.name === "sender:" + senderName}
+      style:left="{sender.x}px"
+      style:top="{sender.y}px"
+      onpointerdown={(e: PointerEvent) => down(e, "sender:" + senderName, sender, () => senderKey && onselect(senderKey))}
+      onclick={(e: MouseEvent) => keyClick(e, () => senderKey && onselect(senderKey))}
+      aria-pressed={senderKey ? selected === senderKey : undefined}
+      aria-label={senderKey ? `${t("stage.sender")} ${senderName}` : undefined}
+      role={senderKey ? undefined : "group"}
+    >
+      <span class="sender-node" aria-hidden="true">{#if sc}<span class="ch">{sc}</span>{/if}</span>
+      <span class="sender-label">
+        <span class="micro">{t("stage.sender")}{remoteSender ? "" : " · " + t("live.thisDevice")}</span>
+        <span class="sender-name">{senderName}</span>
+        {#if liveBars && !remoteSender}
+          <span class="sender-bars"><SpectrumBars id="source" width={96} height={18} label={t("live.sourceSpectrum")} /></span>
+        {/if}
+      </span>
+    </svelte:element>
   {/if}
 
   {#if devices.length === 0}
-    <div class="empty" style:left="{rx - NODE}px">
+    <div class="empty" style:left="{rxDefault - NODE}px">
       <p class="empty-title">{emptyTitle}</p>
       <p class="empty-help">{emptyHelp}</p>
     </div>
@@ -118,27 +222,31 @@
     {#each devices as d, i (d.key)}
       {@const lv = devLevel(d)}
       {@const err = formatUs(d.errorUs, true)}
+      {@const p = nodes[i]}
+      {@const c = chip(d.name)}
       <button
         class="rx {lv}"
         class:sel={selected === d.key}
         class:stale
-        style:left="{rx - NODE}px"
-        style:top="{ry(i, devices.length)}px"
+        class:dragging={drag?.name === d.name}
+        style:left="{p.x - NODE}px"
+        style:top="{p.y}px"
         role="radio"
         aria-checked={selected === d.key}
         tabindex={selected === d.key || (selIndex < 0 && i === 0) ? 0 : -1}
-        onclick={() => onselect(d.key)}
+        onpointerdown={(e) => down(e, d.name, p, () => onselect(d.key), RX_RIGHT)}
+        onclick={(e) => keyClick(e, () => onselect(d.key))}
         onkeydown={(e) => onKey(e, i)}
       >
-        <span class="node num">{String(i + 1).padStart(2, "0")}</span>
+        <span class="node num">{String(i + 1).padStart(2, "0")}{#if c}<span class="ch">{c}</span>{/if}</span>
         <span class="info">
           <span class="name mono">{d.name}</span>
           <span class="meta">
             <span class="chip">{d.link}</span>
             <span class="state">{stateText(d)}</span>
           </span>
-          {#if d.spectrum}
-            <span class="rx-bars"><SpectrumBars bands={d.spectrum} muted={d.muted} width={132} height={16} label="{d.name} {t('live.spectrum')}" /></span>
+          {#if liveBars}
+            <span class="rx-bars"><SpectrumBars id={d.key} width={132} height={16} label="{d.name} {t('live.spectrum')}" /></span>
           {/if}
         </span>
         <span class="err">
@@ -161,7 +269,7 @@
     min-height: 320px;
     overflow: hidden;
   }
-  svg {
+  svg.wires {
     position: absolute;
     inset: 0;
   }
@@ -190,6 +298,7 @@
   }
 
   .sender {
+    cursor: grab;
     position: absolute;
     transform: translate(-50%, -50%);
     display: flex;
@@ -204,6 +313,42 @@
   .sender.pick:active .sender-node { transform: scale(var(--ef-scale-press)); }
   .sender-bars { margin-top: 6px; display: block; }
   .rx-bars { margin-top: 4px; display: block; line-height: 0; }
+  .rx, .sender, .listener { touch-action: none; }
+  .rx.dragging, .sender.dragging, .listener.dragging { cursor: grabbing; z-index: 5; transition: none; }
+  /* Channel badge on a node: which side of the stereo image it plays */
+  .ch {
+    position: absolute;
+    right: -6px;
+    top: -6px;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 4px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--ef-radius-pill);
+    background: var(--control);
+    color: var(--on-control);
+    font-family: var(--ef-font-latin);
+    font-size: 10px;
+    font-weight: var(--ef-fw-bold);
+    letter-spacing: 0.04em;
+    -webkit-text-stroke: 0;
+  }
+  .node, .sender-node { position: relative; }
+  .listener {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    color: var(--text-muted);
+    cursor: grab;
+    user-select: none;
+  }
+  .listener:hover { color: var(--text-strong); }
+  .divide { stroke: var(--line-strong); stroke-dasharray: 2 6; stroke-width: 1; }
+  .side { fill: var(--text-muted); font-family: var(--ef-font-latin); font-size: 16px; font-weight: 700; opacity: 0.7; }
   .sender-node {
     width: 60px;
     height: 60px;
@@ -241,7 +386,7 @@
     border: 0;
     background: transparent;
     text-align: left;
-    cursor: pointer;
+    cursor: grab;
     border-radius: var(--ef-radius-pill);
     transition: background var(--ef-dur-micro) var(--ef-ease-out), transform var(--ef-dur-micro) var(--ef-ease-out);
   }

@@ -12,6 +12,7 @@
   import Spectrogram from "./Spectrogram.svelte";
   import Sparkline from "./Sparkline.svelte";
   import Readout from "./Readout.svelte";
+  import Waterfall from "./Waterfall.svelte";
 
   interface Props {
     devices: DeviceView[];
@@ -25,19 +26,20 @@
     onselect: (key: string) => void;
   }
   let { devices, snapshot, durationS, warmupS, live, subtitle, selected, stale, onselect }: Props = $props();
+  const WATERFALL_S = 8;
 
   let durMs = $derived(snapshot ? (snapshot.reference.length / snapshot.sampleRate) * 1000 : 40);
   let startMs = $derived(snapshot ? snapshot.startS * 1000 : -8);
   let ticks = $derived.by(() => {
     const out: number[] = [];
     if (live) {
-      for (let v = -60; v <= 0; v += 15) out.push(v);
+      for (let v = -WATERFALL_S; v <= 0; v += 2) out.push(v);
       return out;
     }
     for (let v = Math.ceil(startMs / 8) * 8; v <= startMs + durMs; v += 8) out.push(v);
     return out;
   });
-  let tickPos = (v: number) => (live ? ((v + LIVE_WINDOW_S) / LIVE_WINDOW_S) * 100 : ((v - startMs) / durMs) * 100);
+  let tickPos = (v: number) => (live ? ((v + WATERFALL_S) / WATERFALL_S) * 100 : ((v - startMs) / durMs) * 100);
 </script>
 
 <section class="band" aria-label={t("diag.title")}>
@@ -61,13 +63,13 @@
       <div class="row cols" role="row">
         <span role="columnheader">{t("diag.device")}</span>
         <span role="columnheader" class="axis">
-          <span class="axis-title">{live ? t("diag.liveTrace") : t("diag.spectrum")}</span>
+          <span class="axis-title">{live ? t("diag.liveEmitted") : t("diag.spectrum")}</span>
           {#each ticks as v}
             <span class="tick num" style:left="{tickPos(v)}%">{v > 0 ? "+" : ""}{v}</span>
           {/each}
         </span>
         <span role="columnheader" class="r">{live ? t("diag.now") : t("diag.atBurst")}</span>
-        <span role="columnheader" class="wide">{live ? t("diag.recovery") : t("diag.error")}</span>
+        <span role="columnheader" class="wide">{live ? t("diag.liveTrace") : t("diag.error")}</span>
         <span role="columnheader" class="r wide">{live ? t("diag.max10") : t("diag.max")}</span>
         <span role="columnheader" class="r wide">{t("diag.loss")}</span>
       </div>
@@ -108,7 +110,7 @@
           </span>
           <span class="spec" role="cell">
             {#if live}
-              <Sparkline series={d.series} durationS={LIVE_WINDOW_S} warmupS={0} height={40} />
+              <Waterfall id={d.key} windowS={WATERFALL_S} height={40} label="{d.name}: {t('diag.liveEmitted')}" />
             {:else if snapshot}
               <Spectrogram
                 samples={snapshot.devices[i]}
@@ -125,7 +127,8 @@
           </span>
           <span class="trace wide" role="cell">
             {#if live}
-              <span class="rec num">{d.note}</span>
+              <Sparkline series={d.series} durationS={LIVE_WINDOW_S} warmupS={0} height={28} />
+              {#if d.note}<span class="rec num">{d.note}</span>{/if}
             {:else}
               <Sparkline series={d.series} durationS={durationS} warmupS={warmupS} height={36} />
             {/if}
@@ -160,7 +163,7 @@
   .table.stale { opacity: 0.55; }
   .row {
     display: grid;
-    grid-template-columns: 168px minmax(260px, 1fr) 84px minmax(120px, 0.45fr) 76px 72px;
+    grid-template-columns: 168px minmax(260px, 1fr) 84px minmax(150px, 0.5fr) 76px 72px;
     align-items: center;
     gap: var(--ef-space-3);
     padding: 0 var(--ef-space-3);
@@ -203,7 +206,8 @@
   .name { color: var(--text-strong); font-size: var(--ef-fs-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { font-size: var(--ef-fs-micro); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .spec { min-width: 0; }
-  .rec { font-size: var(--ef-fs-caption); color: var(--text-muted); }
+  .rec { display: block; font-size: var(--ef-fs-micro); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .trace { min-width: 0; }
   .dim { color: var(--text-muted); }
 
   @media (max-width: 760px) {

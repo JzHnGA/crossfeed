@@ -9,20 +9,30 @@
   import Readout from "../components/Readout.svelte";
   import RelayLive from "../components/RelayLive.svelte";
   import VolumeControl from "../components/VolumeControl.svelte";
-  import SpectrumBars from "../components/SpectrumBars.svelte";
   import { session, simulate, isStale } from "../lib/session.svelte";
   import { live, startPolling, stopPolling, setOffset as setLiveOffset, setVolume as setLiveVolume, allDevices } from "../lib/live.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
   import { level, formatUs, SYNC_TOLERANCE_US } from "../lib/levels";
   import { fromSim, fromLive, type DeviceView } from "../lib/view";
+  import { liveApi } from "../lib/api";
+  import { startSpectra, stopSpectra } from "../lib/spectra";
+  import { room, setSpatial, setChoice, resetLayout, effectiveChannel, type ChannelChoice } from "../lib/room.svelte";
 
   let isLive = $derived(session.mode === "live");
   $effect(() => {
     localStorage.setItem("crossfeed.mode", session.mode);
-    if (isLive) startPolling();
-    else stopPolling();
+    if (isLive) {
+      startPolling();
+      startSpectra();
+    } else {
+      stopPolling();
+      stopSpectra();
+    }
   });
-  onMount(() => () => stopPolling());
+  onMount(() => () => {
+    stopPolling();
+    stopSpectra();
+  });
 
   // ── Simulation ──
   let simDevices = $derived(session.result?.devices ?? []);
@@ -42,7 +52,42 @@
     if (isLive) live.selected = k;
     else session.selected = Number(k);
   }
-  let localView = $derived(isLive && status?.local ? fromLive(status.local, 0, status, t("live.thisDevice")) : undefined);
+  let localView = $derived.by(() => {
+    if (!isLive || !status?.local) return undefined;
+    const v = fromLive(status.local, 0, status, t("live.thisDevice"));
+    v.link = `${t("stage.sender")} · ${t("live.thisDevice")}`;
+    return v;
+  });
+  /** Diagnostics rows: the sender's own speakers first, then receivers. */
+  let diagViews = $derived(localView ? [localView, ...views] : views);
+
+  // ── Room: channel per device from its position, applied by the sender ──
+  let posChannel = $state<Record<string, number>>({});
+  const sent = new Map<string, { c: number; t: number }>();
+  $effect(() => {
+    if (!isLive || status?.role !== "sender") return;
+    for (const d of allDevices(status)) {
+      const eff = effectiveChannel(d.name, posChannel[d.name]);
+      if (eff === d.channel) continue;
+      const last = sent.get(d.id);
+      if (last && last.c === eff && Date.now() - last.t < 2000) continue;
+      sent.set(d.id, { c: eff, t: Date.now() });
+      liveApi.setChannel(d.id, eff).catch(() => {});
+    }
+  });
+  const choices: { v: ChannelChoice; key: "room.auto" | "room.stereo" | "room.left" | "room.right" | "room.mono" }[] = [
+    { v: "auto", key: "room.auto" },
+    { v: 0, key: "room.stereo" },
+    { v: 1, key: "room.left" },
+    { v: 2, key: "room.right" },
+    { v: 3, key: "room.mono" },
+  ];
+  function choose(name: string, id: string, c: ChannelChoice) {
+    setChoice(name, c);
+    // A receiver's own screen applies its choice directly.
+    if (status?.role === "receiver") liveApi.setChannel(id, effectiveChannel(name, posChannel[name])).catch(() => {});
+  }
+  const chName = (c: number) => t((["room.stereo", "room.left", "room.right", "room.mono"] as const)[c] ?? "room.stereo");
   let isLocalSel = $derived(isLive && selectedKey === "local" && !!localView);
   let sel = $derived(isLocalSel ? localView : views.find((v) => v.key === selectedKey));
   let selIdx = $derived(views.findIndex((v) => v.key === selectedKey));
@@ -134,6 +179,12 @@
 
   <!-- ── Stage ── -->
   <section class="stage" aria-label={t("nav.session")}>
+    <div class="room-bar">
+      <button class="room-toggle" class:on={room.spatial} aria-pressed={room.spatial} onclick={() => setSpatial(!room.spatial)} title={t("room.help")}>
+        <span class="dot" aria-hidden="true"></span>{t("room.toggle")}
+      </button>
+      <button class="room-reset" onclick={resetLayout}>{t("room.reset")}</button>
+    </div>
     <Topology
       devices={views}
       selected={selectedKey}
@@ -141,8 +192,9 @@
       {senderName}
       remoteSender={isLive && status?.role === "receiver"}
       showSender={!isLive || (status?.role ?? "idle") !== "idle"}
-      senderSpectrum={isLive && status?.role === "sender" ? status.sourceSpectrum : null}
+      liveBars={isLive && (status?.role ?? "idle") !== "idle"}
       senderKey={isLive && status?.local ? "local" : null}
+      onchannels={(m) => (posChannel = m)}
       {emptyTitle}
       {emptyHelp}
       onselect={select}
@@ -152,7 +204,7 @@
   <!-- ── Diagnostics band: spans under stage and detail ── -->
   <div class="diag">
     <DiagnosticsBand
-      devices={views}
+      devices={isLive ? diagViews : views}
       snapshot={isLive ? null : (session.result?.snapshot ?? null)}
       durationS={session.result?.durationS ?? 30}
       warmupS={session.result?.warmupS ?? 0}
@@ -176,11 +228,29 @@
 
       {#if liveSel}
         <section class="block">
-          <h3 class="label row">{t("volume.label")}
-            <SpectrumBars bands={liveSel.spectrum} muted={liveSel.muted} width={110} height={18} label={t("live.spectrum")} />
-          </h3>
+          <h3 class="label">{t("volume.label")}</h3>
           <VolumeControl volume={liveSel.volume} muted={liveSel.muted} onchange={(v, m) => liveSel && setLiveVolume(liveSel.id, liveSel.name, v, m)} />
           <p class="help">{isLocalSel ? t("volume.helpLocal") : liveSel.kind === "remote" ? t("volume.helpRemote") : t("volume.helpSelf")}</p>
+        </section>
+      {/if}
+
+      {#if sel}
+        {@const choice = room.choice[sel.name] ?? "auto"}
+        <section class="block">
+          <h3 class="label">{t("room.channel")}</h3>
+          <div class="seg5" role="radiogroup" aria-label={t("room.channel")}>
+            {#each choices as c}
+              <button role="radio" aria-checked={choice === c.v} class:on={choice === c.v} onclick={() => choose(sel.name, liveSel?.id ?? sel.key, c.v)}>{t(c.key)}</button>
+            {/each}
+          </div>
+          <p class="help">
+            {#if choice === "auto"}
+              {room.spatial ? `${t("room.fromPosition")}: ${chName(posChannel[sel.name] ?? 0)}` : t("room.autoOff")}
+            {:else}
+              {t("room.fixed")}
+            {/if}
+            {#if liveSel && liveSel.channel !== effectiveChannel(sel.name, posChannel[sel.name]) && status?.role === "sender"}· {t("room.applying")}{/if}
+          </p>
         </section>
       {/if}
 
@@ -283,7 +353,15 @@
     color: var(--text-muted);
     letter-spacing: 0.04em;
   }
-  .label.row { display: flex; justify-content: space-between; align-items: flex-end; }
+  .room-bar { position: absolute; top: var(--ef-space-3); left: var(--ef-space-3); z-index: 6; display: flex; gap: var(--ef-space-2); align-items: center; }
+  .room-toggle { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; border: 0; border-radius: var(--ef-radius-pill); background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); cursor: pointer; }
+  .room-toggle .dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--text-muted); }
+  .room-toggle.on { background: var(--control); color: var(--on-control); }
+  .room-toggle.on .dot { background: var(--action); box-shadow: none; }
+  .room-reset { border: 0; background: none; color: var(--text-muted); font-size: var(--ef-fs-caption); text-decoration: underline; cursor: pointer; }
+  .seg5 { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--surface-base); border-radius: var(--ef-radius-pill); padding: 3px; }
+  .seg5 button { height: 30px; border: 0; border-radius: var(--ef-radius-pill); background: transparent; color: var(--text-muted); font-size: var(--ef-fs-caption); font-weight: var(--ef-fw-medium); cursor: pointer; }
+  .seg5 button.on { background: var(--control); color: var(--on-control); }
   .help { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
   .field { display: flex; flex-direction: column; gap: var(--ef-space-2); }
   .field input[type="range"] { width: 100%; accent-color: var(--text-strong); }

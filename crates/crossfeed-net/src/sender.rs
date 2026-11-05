@@ -369,6 +369,27 @@ impl SenderHandle {
         Ok(())
     }
 
+    /// Set which channel a receiver plays.
+    pub fn set_peer_channel(&self, addr: SocketAddr, channel: crossfeed_core::packet::Channel) -> Result<(), Error> {
+        let peers = self.shared.peers.lock().unwrap();
+        let peer = peers.get(&addr).ok_or("no such receiver")?;
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
+        Message::SetChannel { session: self.session, channel }.encode(&mut out);
+        peer.sealer.seal(&out, &mut sealed);
+        self.socket.send_to(&sealed, addr)?;
+        Ok(())
+    }
+
+    pub fn set_local_channel(&self, channel: crossfeed_core::packet::Channel) {
+        if let Some((_, _, l)) = &self.local {
+            l.set_channel(channel);
+        }
+    }
+
+    pub fn local_channel(&self) -> crossfeed_core::packet::Channel {
+        self.local.as_ref().map(|(_, _, l)| l.channel()).unwrap_or_default()
+    }
+
     pub fn set_local_volume(&self, volume: f32, muted: bool) {
         if let Some((_, _, l)) = &self.local {
             l.set(volume, muted);

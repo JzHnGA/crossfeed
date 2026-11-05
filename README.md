@@ -141,7 +141,11 @@ reach remote receivers over the encrypted channel, and are remembered per
 device name. Every device has a volume slider and mute (remote receivers are
 controlled from the sender's screen; gain = volume²) and a live 24-band
 spectrum of what it is actually playing; the sender node shows the source
-spectrum and holds this device's own speakers. **Simulation** mode keeps the
+spectrum and holds this device's own speakers. Drag devices (and the listener
+marker) to where they physically are; with **Room L / R** on, a device left of
+the listener plays the left channel and one on the right the right channel
+(per-device override: Auto / Stereo / Left / Right / Mono). The diagnostics
+band shows a live scrolling spectrogram of what each device emits. **Simulation** mode keeps the
 ground-truth spectrogram view.
 
 ## Running the app

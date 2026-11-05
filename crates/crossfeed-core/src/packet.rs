@@ -1,4 +1,4 @@
-//! Crossfeed UDP wire format (version 5). All integers little-endian.
+//! Crossfeed UDP wire format (version 6). All integers little-endian.
 //!
 //! ```text
 //! common    magic "CF" (2) | version u8 | kind u8 | session u32
@@ -13,6 +13,7 @@
 //! nack      count u8 | seq u32 × count (≤ 64)              receiver → sender: resend these
 //! setoffset offset_ns i64                                   sender → receiver: manual trim
 //! setvolume volume f32 | muted u8                           sender → receiver: output level
+//! setchannel channel u8 (see [`Channel`])                   sender → receiver: which channel to play
 //! pairreq   nonce u64 | name_len u8 | name | spake (33 B)   receiver → sender, plaintext
 //! pairrsp   nonce u64 | spake (33 B) | confirm (32 B)       sender → receiver, plaintext
 //! pairrej   nonce u64 | reason u8                           sender → receiver, plaintext
@@ -37,7 +38,7 @@
 use std::fmt;
 
 pub const MAGIC: [u8; 2] = *b"CF";
-pub const VERSION: u8 = 5;
+pub const VERSION: u8 = 6;
 pub const COMMON_LEN: usize = 8;
 pub const AUDIO_HEADER_LEN: usize = COMMON_LEN + 28;
 /// Keep datagrams under a 1500-byte Ethernet MTU (minus IP/UDP headers).
@@ -65,8 +66,31 @@ pub const REJECT_RATE_LIMIT: u8 = 1;
 pub fn is_sealed(buf: &[u8]) -> bool {
     buf.len() >= COMMON_LEN && buf[0..2] == MAGIC && buf[2] == VERSION && buf[3] == KIND_SEALED
 }
-const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1 + 8 * 2 + 4 + 1 + crate::spectrum::BANDS;
+const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1 + 8 * 2 + 4 + 1 + crate::spectrum::BANDS + 1;
 const KIND_SET_VOLUME: u8 = 14;
+const KIND_SET_CHANNEL: u8 = 15;
+
+/// Which part of the stereo stream a device plays (on all its speakers).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Channel {
+    #[default]
+    Stereo = 0,
+    Left = 1,
+    Right = 2,
+    Mono = 3,
+}
+
+impl Channel {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Channel::Left,
+            2 => Channel::Right,
+            3 => Channel::Mono,
+            _ => Channel::Stereo,
+        }
+    }
+}
 
 /// Receiver health, sent back to the sender for its diagnostics view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -94,6 +118,7 @@ pub struct Report {
     pub muted: bool,
     /// Level spectrum of what this device is playing (see [`crate::spectrum`]).
     pub spectrum: crate::spectrum::Bands,
+    pub channel: Channel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +178,7 @@ pub enum Message {
     Nack { session: u32, seqs: Vec<u32> },
     SetOffset { session: u32, offset_ns: i64 },
     SetVolume { session: u32, volume: f32, muted: bool },
+    SetChannel { session: u32, channel: Channel },
     PairRequest { nonce: u64, name: String, spake: Vec<u8> },
     PairResponse { nonce: u64, spake: Vec<u8>, confirm: [u8; 32] },
     PairReject { nonce: u64, reason: u8 },
@@ -277,6 +303,11 @@ impl Message {
                 out.extend_from_slice(&r.volume.to_le_bytes());
                 out.push(r.muted as u8);
                 out.extend_from_slice(&r.spectrum);
+                out.push(r.channel as u8);
+            }
+            Message::SetChannel { session, channel } => {
+                put_common(out, KIND_SET_CHANNEL, *session);
+                out.push(*channel as u8);
             }
             Message::SetVolume { session, volume, muted } => {
                 put_common(out, KIND_SET_VOLUME, *session);
@@ -439,8 +470,13 @@ impl Message {
                             b.copy_from_slice(&buf[94..94 + crate::spectrum::BANDS]);
                             b
                         },
+                        channel: Channel::from_u8(buf[94 + crate::spectrum::BANDS]),
                     },
                 })
+            }
+            KIND_SET_CHANNEL => {
+                let c = *buf.get(8).ok_or(DecodeError::TooShort)?;
+                Ok(Message::SetChannel { session, channel: Channel::from_u8(c) })
             }
             KIND_SET_VOLUME => {
                 if buf.len() < COMMON_LEN + 5 {
@@ -566,11 +602,13 @@ mod tests {
                     volume: 0.8,
                     muted: true,
                     spectrum: core::array::from_fn(|i| i as u8 * 10),
+                    channel: Channel::Right,
                 },
             },
             Message::Nack { session: 7, seqs: vec![1, u32::MAX, 42] },
             Message::SetOffset { session: 7, offset_ns: -4_200_000 },
             Message::SetVolume { session: 7, volume: 0.35, muted: false },
+            Message::SetChannel { session: 7, channel: Channel::Left },
             Message::PairRequest { nonce: u64::MAX - 3, name: "客厅 pc".into(), spake: vec![9; 33] },
             Message::PairResponse { nonce: 5, spake: vec![1; 33], confirm: [7; 32] },
             Message::PairReject { nonce: 5, reason: REJECT_RATE_LIMIT },
@@ -582,8 +620,8 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert_eq!(Message::decode(b"XX\x05\x01\0\0\0\0"), Err(DecodeError::BadMagic));
-        assert_eq!(Message::decode(b"CF\x04\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(4)));
+        assert_eq!(Message::decode(b"XX\x06\x01\0\0\0\0"), Err(DecodeError::BadMagic));
+        assert_eq!(Message::decode(b"CF\x05\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(5)));
         assert_eq!(Message::decode(b"CF"), Err(DecodeError::TooShort));
         let mut buf = Vec::new();
         Message::Audio(pkt(Codec::PcmS16)).encode(&mut buf);
