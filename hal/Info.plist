@@ -16,5 +16,7 @@
 	<string>BNDL</string>
 	<key>CFBundleVersion</key>
 	<string>0.1.0</string>
+	<key>AudioServerPlugIn_Network</key>
+	<true/>
 </dict>
 </plist>

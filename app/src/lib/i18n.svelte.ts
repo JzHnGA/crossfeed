@@ -173,6 +173,7 @@ const en = {
   "live.autoConnect": "Auto-connect",
   "live.autoConnectHelp": "Join this sender automatically when it appears on the network.",
   "live.forget": "Forget",
+  "live.hal": "Crossfeed device",
   "error.notTauri": "Open Crossfeed as an app to run the engine. The browser preview has no engine.",
   "error.generic": "Simulation failed",
 
@@ -352,6 +353,7 @@ const zh: Record<Key, string> = {
   "live.autoConnect": "自动连接",
   "live.autoConnectHelp": "该发送端出现在网络中时自动加入。",
   "live.forget": "忘记",
+  "live.hal": "Crossfeed 虚拟设备",
   "error.notTauri": "请以应用方式打开 Crossfeed 来运行引擎。浏览器预览不包含引擎。",
   "error.generic": "模拟失败",
 

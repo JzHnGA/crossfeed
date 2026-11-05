@@ -13,6 +13,13 @@ pub fn start_system_capture() -> Result<(Box<dyn Capture>, CaptureRx), Error> {
     Ok((Box::new(cap), rx))
 }
 
+/// Capture from the Crossfeed virtual output device (HAL driver), macOS only.
+#[cfg(target_os = "macos")]
+pub fn start_hal_capture() -> Result<(Box<dyn Capture>, CaptureRx), Error> {
+    let (cap, rx) = crate::hal_source::start_hal_capture()?;
+    Ok((Box::new(cap), rx))
+}
+
 #[cfg(windows)]
 pub fn start_system_capture() -> Result<(Box<dyn Capture>, CaptureRx), Error> {
     let (cap, rx) = crate::win_loopback::Loopback::start()?;

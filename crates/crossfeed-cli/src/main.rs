@@ -14,7 +14,7 @@ const USAGE: &str = "\
 crossfeed <command> [options]
 
   devices  [--wait S]                       list Crossfeed devices on the network
-  send     [--source tone|system] [--delay MS (200)] [--port N] [--no-local]
+  send     [--source tone|system|hal] [--delay MS (200)] [--port N] [--no-local]
            [--output NAME] [--local-offset MS] [--name NAME] [--code 6DIGITS]
                                             capture and stream; plays locally in sync
   receive  [--code 6DIGITS] [--sender NAME|IP:PORT] [--output NAME] [--offset MS]

@@ -14,7 +14,7 @@ export const live = $state({
   /** Device id; "local" is the sender's own speakers (the sender node). */
   selected: null as string | null,
   tab: "send" as "send" | "receive",
-  source: "system" as "system" | "tone",
+  source: "system" as "system" | "tone" | "hal",
   pick: null as string | null,
   manualAddr: "",
   code: "",

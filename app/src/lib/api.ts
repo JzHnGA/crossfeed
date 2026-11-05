@@ -153,7 +153,7 @@ function need() {
 
 export const liveApi = {
   devices: async () => (need(), invoke<LivePeer[]>("live_devices")),
-  startSender: async (request: { source: "system" | "tone"; delayMs: number; localOffsetMs: number; localVolume: number }) =>
+  startSender: async (request: { source: "system" | "tone" | "hal"; delayMs: number; localOffsetMs: number; localVolume: number }) =>
     (need(), invoke<void>("live_start_sender", { request })),
   startReceiver: async (request: { addr: string; code: string; senderName: string; offsetMs: number; volume: number }) =>
     (need(), invoke<void>("live_start_receiver", { request })),

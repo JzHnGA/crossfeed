@@ -498,6 +498,8 @@ impl Actor {
                 let (tx, rx) = capture_channel(48_000, 2);
                 (Box::new(ToneSource::start(48_000, tx)), rx)
             }
+            #[cfg(target_os = "macos")]
+            "hal" => crossfeed_audio::system::start_hal_capture()?,
             _ => crossfeed_audio::system::start_system_capture()?,
         };
         let handle = start_sender(

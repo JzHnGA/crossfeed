@@ -14,6 +14,14 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+
+// Localhost endpoint the Crossfeed "HAL source" listens on.
+#define kCrossfeedPort 47801
+#define kPacketMagic 0x4C484658  // "X F H L" little-endian
 
 #define kObjectID_Device 2
 #define kObjectID_Stream 3
@@ -44,6 +52,10 @@ static volatile UInt64 gRingWrite = 0;
 static UInt32 gBufferFrameSize = 512;
 static Float64 gZeroTimeSampleTime = 0.0;
 static UInt64 gZeroTimeHostTime = 0;
+
+// UDP capture socket + timebase.
+static int gSocket = -1;
+static mach_timebase_info_data_t gTimebase;
 
 static pthread_mutex_t gMutex = PTHREAD_MUTEX_INITIALIZER;
 static UInt32 gRefCount = 1;
@@ -241,6 +253,22 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
     gHost = (AudioServerPlugInHostInterface*)host;
     gDeviceName = MakeStr("Crossfeed");
     gDeviceUID = MakeStr("Crossfeed.DeviceUID");
+    mach_timebase_info(&gTimebase);
+
+    // Stream captured audio to the localhost HAL source. The send buffer is
+    // sized generously; a realtime send() to a connected loopback socket is
+    // non-blocking in practice, and a dropped packet is recovered downstream.
+    gSocket = socket(AF_INET, SOCK_DGRAM, 0);
+    if (gSocket >= 0) {
+        int snd = 1 << 20;
+        setsockopt(gSocket, SOL_SOCKET, SO_SNDBUF, &snd, sizeof(snd));
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(kCrossfeedPort);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        connect(gSocket, (struct sockaddr*)&addr, sizeof(addr));
+    }
     return noErr;
 }
 
@@ -292,7 +320,8 @@ static OSStatus BeginIOOperation(AudioServerPlugInDriverRef driver, AudioObjectI
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID id, AudioObjectID streamID,
                               UInt32 clientID, UInt32 operationID, UInt32 frameSize,
                               const AudioServerPlugInIOCycleInfo* cycleInfo, void* mainBuffer, void* secondaryBuffer) {
-    if (operationID == kAudioServerPlugInIOOperationProcessOutput || operationID == kAudioServerPlugInIOOperationMixOutput) {
+    if ((operationID == kAudioServerPlugInIOOperationProcessOutput || operationID == kAudioServerPlugInIOOperationMixOutput)
+        && gSocket >= 0 && mainBuffer != NULL) {
         const float* src = (const float*)mainBuffer; // interleaved L/R float32
         UInt64 write = gRingWrite;
         for (UInt32 f = 0; f < frameSize; f++) {
@@ -301,9 +330,33 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID i
             gRingR[idx] = src[2 * f + 1];
         }
         gRingWrite = write + frameSize;
-        // TODO(wire-to-engine): hand gRingL/gRingR to Crossfeed's capture
-        // channel (mach service / localhost socket), stamped with the cycle
-        // time, so the sender packetises it like the process tap does today.
+
+        // Map the output sample time to host ticks for a sample-accurate
+        // capture timestamp, then convert to nanoseconds.
+        pthread_mutex_lock(&gMutex);
+        Float64 delta = cycleInfo->mOutputTime.mSampleTime - gZeroTimeSampleTime;
+        UInt64 hostTicks = gZeroTimeHostTime + (UInt64)(delta * cycleInfo->mDeviceHostTicksPerFrame);
+        pthread_mutex_unlock(&gMutex);
+        UInt64 hostNs = hostTicks * gTimebase.numer / gTimebase.denom;
+
+        // Packet (one datagram): magic(4) | host_ns(8) | frame_count(4) | samples…
+        UInt8 hdr[16];
+        UInt32 magic = kPacketMagic;
+        UInt32 frames = frameSize;
+        UInt32 nbytes = frames * 2 * 4;
+        memcpy(hdr, &magic, 4);
+        memcpy(hdr + 4, &hostNs, 8);
+        memcpy(hdr + 12, &frames, 4);
+        struct iovec iov[2];
+        iov[0].iov_base = hdr;
+        iov[0].iov_len = sizeof(hdr);
+        iov[1].iov_base = mainBuffer;
+        iov[1].iov_len = nbytes;
+        struct msghdr msg;
+        memset(&msg, 0, sizeof(msg));
+        msg.msg_iov = iov;
+        msg.msg_iovlen = 2;
+        sendmsg(gSocket, &msg, 0);
     }
     return noErr;
 }

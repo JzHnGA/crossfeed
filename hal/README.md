@@ -4,21 +4,22 @@ An AudioServerPlugIn that registers a **"Crossfeed"** output device in the
 macOS HAL. Point any app at it and its audio lands in the plugin's capture
 ring buffer.
 
-## Status: proof-of-concept
+## Status: wired, not yet loaded
 
 The driver compiles, builds a `.driver` bundle, and exports the factory symbol
 (`AudioServerPlugInMain`). It registers one virtual output device (48 kHz,
-interleaved 2-ch float32) with the minimal property set, and its IO cycle
-captures the final mixed output into a ring buffer.
+interleaved 2-ch float32) and **streams its captured output over a localhost
+UDP socket** (127.0.0.1:47801, one datagram per IO cycle:
+`magic | host_ns | frame_count | float32 samples`). The Rust side
+(`crates/crossfeed-audio/src/hal_source.rs`) receives that and feeds it into
+the normal capture channel with sample-accurate timestamps. Use it with
+`crossfeed send --source hal`, or "Crossfeed device" in the app.
 
-**Not done / not tested:**
-- It has not been loaded into `coreaudiod` (that needs `install.sh` + a real
-  Mac, and I can't observe a headless coreaudiod).
-- The captured ring buffer is not yet wired into Crossfeed's capture channel.
-  The plugin runs **sandboxed** (it can't write files or talk to other
-  processes freely), so the hook must be a mach service or localhost socket —
-  declared in Info.plist's `AudioServerPlugIn_MachServices` /
-  `AudioServerPlugIn_Network` keys. This is the remaining work.
+**Not done:**
+- The bundle has **not been loaded into `coreaudiod`** (run `install.sh` on a
+  real Mac and restart the audio server — I can't observe a headless one).
+- The timestamp mapping (`mOutputTime` → host ticks) and the exact IO
+  operation to capture on need on-device verification.
 
 ## Build and install
 
@@ -29,9 +30,8 @@ make                # → Crossfeed.driver/
 ./uninstall.sh
 ```
 
-After installing, "Crossfeed" appears in **System Settings → Sound → Output**.
-Selecting it routes that app's audio into the driver; today it is discarded at
-the `TODO(wire-to-engine)` hook.
+Then `crossfeed send --source hal` (or the app's "Crossfeed device" source),
+and point any app's output at "Crossfeed".
 
 ## Why this exists
 

@@ -78,6 +78,7 @@
       <legend class="label">{t("live.source")}</legend>
       <label class="radio"><input type="radio" name="src" value="system" bind:group={live.source} /> {t("live.system")}</label>
       <label class="radio"><input type="radio" name="src" value="tone" bind:group={live.source} /> {t("live.tone")}</label>
+      <label class="radio"><input type="radio" name="src" value="hal" bind:group={live.source} /> {t("live.hal")}</label>
     </fieldset>
     <div class="field">
       <label class="label" for="sdelay">{t("relay.target")}</label>
