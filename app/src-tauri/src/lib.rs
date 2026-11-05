@@ -276,6 +276,7 @@ pub fn run() {
     let service = Arc::new(live::LiveService::new());
     let on_exit = service.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(service)
         .invoke_handler(tauri::generate_handler![
             app_info,

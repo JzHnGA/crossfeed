@@ -184,6 +184,13 @@ npx tauri ios build --debug --target aarch64-sim
 
 A real device needs a signing team in Xcode (milestone 6).
 
+## Roadmap note
+
+Milestone 5 (mic calibration) and 6 (signing / auto-update) are in: the app's
+**Calibration** screen measures each device's real acoustic delay and sets
+offsets; the updater plugin and signing config are wired but inactive until
+your certificates are added — see `docs/signing.md`.
+
 ## Running the app
 
 ```sh
@@ -202,6 +209,8 @@ Requires Rust 1.80+, Node 20+, Xcode (macOS/iOS). macOS senders need 14.2+
 2. ~~Capture (macOS process tap, Windows WASAPI loopback), playback, UDP transport, mDNS discovery~~ ✔
 3. ~~Desktop app wired to real sessions, pairing + encryption~~ ✔
 4. ~~iOS receiver (simulator)~~ ✔
+5. ~~Mic calibration~~ ✔ (needs a real microphone to verify end-to-end)
+6. ~~Hardening / signing / auto-update scaffolding~~ ✔ (certificates still required)
 4. iOS receiver (background audio, local-network permission)
 5. Microphone auto-calibration
 6. Hardening, signing, installers, CI on Windows

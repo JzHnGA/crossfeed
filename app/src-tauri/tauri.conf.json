@@ -26,7 +26,8 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["app", "dmg", "nsis"],
+    "createUpdaterArtifacts": false,
     "category": "Music",
     "shortDescription": "Synchronised multi-device audio relay",
     "icon": [
@@ -37,10 +38,25 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "14.2"
+      "minimumSystemVersion": "14.2",
+      "signingIdentity": null,
+      "entitlements": null
+    },
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": ""
     },
     "iOS": {
       "minimumSystemVersion": "16.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/JzHnGA/crossfeed/releases/latest/download/latest.json"
+      ]
     }
   }
 }

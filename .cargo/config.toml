@@ -1,0 +1,5 @@
+# Workaround for rustc + the new Apple linker (ld_prime) on recent Xcode:
+# release-mode proc-macro dylibs come out with a "mis-aligned LINKEDIT string
+# pool" and rustc cannot dlopen them. The classic linker produces valid ones.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-Clink-arg=-Wl,-ld_classic"]
