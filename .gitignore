@@ -40,3 +40,7 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# HAL virtual device build artifacts
+hal/Crossfeed.driver/
+hal/CrossfeedPlugIn.o

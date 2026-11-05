@@ -190,6 +190,13 @@ npx tauri ios build --debug --target aarch64-sim
 
 A real device needs a signing team in Xcode (milestone 6).
 
+## Virtual output device (macOS)
+
+`hal/` contains an AudioServerPlugIn that registers a "Crossfeed" output
+device. It compiles and builds a `.driver` bundle; see `hal/README.md` for
+what is done vs. remaining (the capture ring buffer still needs to be wired to
+the engine, and it has not been loaded into `coreaudiod` yet).
+
 ## Roadmap note
 
 Milestone 5 (mic calibration) and 6 (signing / auto-update) are in: the app's
@@ -217,6 +224,7 @@ Requires Rust 1.80+, Node 20+, Xcode (macOS/iOS). macOS senders need 14.2+
 4. ~~iOS receiver (simulator)~~ ✔
 5. ~~Mic calibration~~ ✔ (needs a real microphone to verify end-to-end)
 6. ~~Hardening / signing / auto-update scaffolding~~ ✔ (certificates still required)
+7. ~~macOS virtual output device~~ partial — driver compiles; capture wiring + testing remain
 4. iOS receiver (background audio, local-network permission)
 5. Microphone auto-calibration
 6. Hardening, signing, installers, CI on Windows
