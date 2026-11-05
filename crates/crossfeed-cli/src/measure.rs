@@ -42,6 +42,7 @@ pub fn run(a: &Args) -> R {
             local_offset_ns: 0,
             local_gain: 1.0,
             advertise: false,
+            code: None,
         },
         rx,
     )?;
@@ -50,7 +51,7 @@ pub fn run(a: &Args) -> R {
     let spawn = |route: &str, offset: f64| {
         Command::new(&exe)
             .args(["receive", "--sender", &addr, "--route", route, "--no-advertise", "--name", &format!("measure-{route}")])
-            .args(["--offset", &offset.to_string(), "--seconds", &(seconds + 4.0).to_string()])
+            .args(["--offset", &offset.to_string(), "--seconds", &(seconds + 4.0).to_string(), "--code", &sender.code])
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()

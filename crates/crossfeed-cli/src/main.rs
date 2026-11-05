@@ -15,9 +15,9 @@ crossfeed <command> [options]
 
   devices  [--wait S]                       list Crossfeed devices on the network
   send     [--source tone|system] [--delay MS (200)] [--port N] [--no-local]
-           [--output NAME] [--local-offset MS] [--name NAME]
+           [--output NAME] [--local-offset MS] [--name NAME] [--code 6DIGITS]
                                             capture and stream; plays locally in sync
-  receive  [--sender NAME|IP:PORT] [--output NAME] [--offset MS]
+  receive  [--code 6DIGITS] [--sender NAME|IP:PORT] [--output NAME] [--offset MS]
            [--route stereo|left|right] [--name NAME] [--no-recovery]
            [--test-outage-ms MS --test-outage-every S]   simulate Wi-Fi outages
                                             play a sender's stream in sync
@@ -31,7 +31,8 @@ crossfeed <command> [options]
 
 Common: --seconds N (stop after N s), --mute (run silently, for tests)
 
-Milestone 2 traffic is unencrypted and unauthenticated: use on a trusted LAN.";
+Receivers pair with the 6-digit code `send` prints; all traffic after that
+is encrypted (SPAKE2 + ChaCha20-Poly1305).";
 
 pub struct Args {
     flags: HashMap<String, Option<String>>,

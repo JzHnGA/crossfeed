@@ -1,18 +1,20 @@
-//! Receiver session: subscribe, synchronise the clock, play in sync.
+//! Receiver session: pair with the sender's code, subscribe, synchronise
+//! the clock, play in sync. Everything after pairing is encrypted.
 
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossfeed_audio::{now_ns, open_output, Output, Route};
 use crossfeed_core::loss::{LossStats, LossTracker};
-use crossfeed_core::packet::{Message, Report};
+use crossfeed_core::packet::{Message, Report, REJECT_RATE_LIMIT};
 use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ClockSample, ReceiverConfig, ReceiverStats, SyncState};
 
 use crate::discovery::{Advert, Role};
+use crate::secure::{normalize_code, start_pairing, Sealer};
 use crate::{sock, Error};
 
 pub struct ReceiverOptions {
@@ -29,12 +31,16 @@ pub struct ReceiverOptions {
     pub test_outage: Option<(Duration, Duration)>,
     /// Ask the sender to resend lost packets (on by default).
     pub recovery: bool,
+    /// The 6-digit code shown by the sender.
+    pub code: String,
 }
 
 pub struct ReceiverHandle {
     stop: Arc<AtomicBool>,
     net: Arc<Mutex<NetSide>>,
     loss: Arc<Mutex<LossTracker>>,
+    sealer: Arc<Sealer>,
+    offset_ns: Arc<AtomicI64>,
     threads: Vec<JoinHandle<()>>,
     socket: UdpSocket,
     sender: SocketAddr,
@@ -54,28 +60,59 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     let mut buf = [0u8; 2048];
     let mut out = Vec::with_capacity(128);
 
-    // Handshake: subscribe until the sender welcomes us (≤ 5 s).
+    let code = normalize_code(&opts.code).ok_or("the pairing code must be 6 digits")?;
+    let mut plain = Vec::with_capacity(2048);
+
+    // 1. Pair: prove we know the code (SPAKE2), get per-direction keys.
+    let pairing = start_pairing(&code);
+    let (nonce, spake) = (pairing.nonce, pairing.message.clone());
     let deadline = Instant::now() + Duration::from_secs(5);
-    let (session, rate, channels, delay) = loop {
+    let (sender_spake, confirm) = 'pair: loop {
         if Instant::now() > deadline {
-            return Err(format!("no answer from sender at {}", opts.sender).into());
+            return Err(format!("no answer from sender at {} (is it running, and is UDP allowed through the firewall?)", opts.sender).into());
         }
-        Message::Subscribe { name: opts.name.clone() }.encode(&mut out);
+        Message::PairRequest { nonce, name: opts.name.clone(), spake: spake.clone() }.encode(&mut out);
         socket.send_to(&out, opts.sender)?;
         let t = Instant::now();
-        let mut got = None;
         while t.elapsed() < Duration::from_millis(500) {
-            if let Ok((n, from)) = socket.recv_from(&mut buf) {
-                if from == opts.sender {
-                    if let Ok(Message::Welcome { session, sample_rate, channels, target_delay_ns }) = Message::decode(&buf[..n]) {
-                        got = Some((session, sample_rate, channels, target_delay_ns));
-                        break;
-                    }
+            let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
+            if from != opts.sender {
+                continue;
+            }
+            match Message::decode(&buf[..n]) {
+                Ok(Message::PairResponse { nonce: r, spake, confirm }) if r == nonce => break 'pair (spake, confirm),
+                Ok(Message::PairReject { nonce: r, reason }) if r == nonce => {
+                    return Err(if reason == REJECT_RATE_LIMIT {
+                        "the sender refused: too many pairing attempts from this address, wait a minute".into()
+                    } else {
+                        "the sender refused to pair".into()
+                    });
                 }
+                _ => {}
             }
         }
-        if let Some(g) = got {
-            break g;
+    };
+    let (sealer, mut opener) = pairing.finish(&sender_spake, &confirm)?;
+    let sealer = Arc::new(sealer);
+    let mut sealed = Vec::with_capacity(1600);
+
+    // 2. Subscribe (encrypted) until the sender welcomes us.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (session, rate, channels, delay) = 'sub: loop {
+        if Instant::now() > deadline {
+            return Err("paired, but the sender did not answer the subscription".into());
+        }
+        Message::Subscribe { name: opts.name.clone() }.encode(&mut out);
+        sealer.seal(&out, &mut sealed);
+        socket.send_to(&sealed, opts.sender)?;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(300) {
+            let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
+            if from == opts.sender && opener.open(&buf[..n], &mut plain) {
+                if let Ok(Message::Welcome { session, sample_rate, channels, target_delay_ns }) = Message::decode(&plain) {
+                    break 'sub (session, sample_rate, channels, target_delay_ns);
+                }
+            }
         }
     };
 
@@ -98,6 +135,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     // 20 ms before they would be due.
     let loss = Arc::new(Mutex::new(LossTracker::new(delay - 20_000_000)));
     let stop = Arc::new(AtomicBool::new(false));
+    let offset_ns = Arc::new(AtomicI64::new(opts.user_offset_ns));
     let mut threads = Vec::new();
 
     // Inbound: audio, clock replies, welcome updates.
@@ -105,10 +143,12 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let socket = socket.try_clone()?;
         let (net, loss, stop, sender) = (net.clone(), loss.clone(), stop.clone(), opts.sender);
         let (test_outage, recovery) = (opts.test_outage, opts.recovery);
+        let (sealer, offset_ns) = (sealer.clone(), offset_ns.clone());
         threads.push(std::thread::Builder::new().name("cf-recv-in".into()).spawn(move || {
             let mut buf = [0u8; 2048];
             let mut seqs = Vec::new();
             let mut out = Vec::with_capacity(300);
+            let (mut plain, mut sealed) = (Vec::with_capacity(2048), Vec::with_capacity(400));
             let started = now_ns();
             while !stop.load(Ordering::Relaxed) {
                 let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
@@ -121,7 +161,10 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         continue;
                     }
                 }
-                match Message::decode(&buf[..n]) {
+                if !opener.open(&buf[..n], &mut plain) {
+                    continue;
+                }
+                match Message::decode(&plain) {
                     Ok(Message::Audio(p)) => {
                         net.lock().unwrap().on_audio(&p);
                         // Ask for any gap right away; retries happen in the
@@ -134,8 +177,13 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         }
                         if recovery && !seqs.is_empty() {
                             Message::Nack { session, seqs: seqs.clone() }.encode(&mut out);
-                            let _ = socket.send_to(&out, sender);
+                            sealer.seal(&out, &mut sealed);
+                            let _ = socket.send_to(&sealed, sender);
                         }
+                    }
+                    Ok(Message::SetOffset { offset_ns: ns, .. }) => {
+                        offset_ns.store(ns, Ordering::Relaxed);
+                        net.lock().unwrap().set_user_offset_ns(ns);
                     }
                     Ok(Message::ClockResponse { t1, t2, t3, .. }) => {
                         net.lock().unwrap().on_clock_sample(ClockSample { t1, t2, t3, t4 })
@@ -152,33 +200,36 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let socket = socket.try_clone()?;
         let (net, loss, stop, sender, name) = (net.clone(), loss.clone(), stop.clone(), opts.sender, opts.name.clone());
         let recovery = opts.recovery;
-        let user_offset_ms = opts.user_offset_ns as f32 / 1e6;
+        let (sealer, offset_ns) = (sealer.clone(), offset_ns.clone());
         threads.push(std::thread::Builder::new().name("cf-recv-out".into()).spawn(move || {
             let mut out = Vec::with_capacity(128);
+            let mut sealed = Vec::with_capacity(400);
+            let mut send = |m: Message, out: &mut Vec<u8>| {
+                m.encode(out);
+                sealer.seal(out, &mut sealed);
+                let _ = socket.send_to(&sealed, sender);
+            };
             let mut id = 0u32;
             let mut seqs = Vec::new();
             let (mut last_sub, mut last_report) = (Instant::now(), Instant::now());
             while !stop.load(Ordering::Relaxed) {
                 id = id.wrapping_add(1);
-                Message::ClockRequest { session, id, t1: now_ns() }.encode(&mut out);
-                let _ = socket.send_to(&out, sender);
+                send(Message::ClockRequest { session, id, t1: now_ns() }, &mut out);
                 seqs.clear();
                 loss.lock().unwrap().due(now_ns(), &mut seqs);
                 if recovery && !seqs.is_empty() {
-                    Message::Nack { session, seqs: seqs.clone() }.encode(&mut out);
-                    let _ = socket.send_to(&out, sender);
+                    send(Message::Nack { session, seqs: seqs.clone() }, &mut out);
                 }
                 if last_sub.elapsed() >= SUBSCRIBE_INTERVAL {
                     last_sub = Instant::now();
-                    Message::Subscribe { name: name.clone() }.encode(&mut out);
-                    let _ = socket.send_to(&out, sender);
+                    send(Message::Subscribe { name: name.clone() }, &mut out);
                 }
                 if last_report.elapsed() >= REPORT_INTERVAL {
                     last_report = Instant::now();
                     let s = net.lock().unwrap().stats();
+                    let user_offset_ms = offset_ns.load(Ordering::Relaxed) as f32 / 1e6;
                     let report = to_report(&s, &loss.lock().unwrap().stats(), user_offset_ms);
-                    Message::Report { session, report }.encode(&mut out);
-                    let _ = socket.send_to(&out, sender);
+                    send(Message::Report { session, report }, &mut out);
                 }
                 std::thread::sleep(CLOCK_INTERVAL);
             }
@@ -186,7 +237,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, threads, socket, sender: opts.sender, _output: output, _advert: advert, output_name, output_rate, session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, threads, socket, sender: opts.sender, _output: output, _advert: advert, output_name, output_rate, session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
@@ -225,15 +276,21 @@ impl ReceiverHandle {
     }
 
     pub fn set_user_offset_ns(&self, ns: i64) {
+        self.offset_ns.store(ns, Ordering::Relaxed);
         self.net.lock().unwrap().set_user_offset_ns(ns);
+    }
+
+    pub fn user_offset_ns(&self) -> i64 {
+        self.offset_ns.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for ReceiverHandle {
     fn drop(&mut self) {
-        let mut out = Vec::new();
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
         Message::Leave.encode(&mut out);
-        let _ = self.socket.send_to(&out, self.sender);
+        self.sealer.seal(&out, &mut sealed);
+        let _ = self.socket.send_to(&sealed, self.sender);
         self.stop.store(true, Ordering::Relaxed);
         for t in self.threads.drain(..) {
             let _ = t.join();

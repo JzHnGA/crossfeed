@@ -1,6 +1,6 @@
 [package]
 name = "crossfeed-net"
-description = "Crossfeed transport: mDNS discovery, sender and receiver sessions over UDP"
+description = "Crossfeed transport: mDNS discovery, pairing, encrypted sender and receiver sessions over UDP"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,11 @@ crossfeed-core = { path = "../crossfeed-core" }
 crossfeed-audio = { path = "../crossfeed-audio" }
 mdns-sd = "0.21"
 socket2 = "0.6"
+spake2 = "0.4"
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+getrandom = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -3,6 +3,7 @@
 
 pub mod discovery;
 pub mod receiver;
+pub mod secure;
 pub mod sender;
 mod sock;
 

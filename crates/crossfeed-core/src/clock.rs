@@ -31,6 +31,9 @@ use std::collections::VecDeque;
 
 use crate::fit::{fit, Line};
 
+/// Largest plausible relative clock drift.
+const MAX_DRIFT: f64 = 250e-6;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockSample {
     /// Request sent, local clock.
@@ -228,7 +231,10 @@ impl ClockSync {
             return;
         };
         // θ(t) = (F(t) − B(t)) / 2 as one line anchored at the latest exchange.
-        let slope = (f.slope - b.slope) / 2.0;
+        // Real crystal oscillators differ by well under ±250 ppm; a larger
+        // slope is noise from a short or congested window (seen in the
+        // first seconds over Wi-Fi), so cap it.
+        let slope = ((f.slope - b.slope) / 2.0).clamp(-MAX_DRIFT, MAX_DRIFT);
         let y0 = (f.eval_i(latest) - b.eval_i(latest)) / 2.0;
         let l = Line { x0: latest, y0, slope };
         self.line = Some(l);

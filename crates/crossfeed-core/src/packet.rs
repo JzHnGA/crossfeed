@@ -1,4 +1,4 @@
-//! Crossfeed UDP wire format (version 3). All integers little-endian.
+//! Crossfeed UDP wire format (version 4). All integers little-endian.
 //!
 //! ```text
 //! common    magic "CF" (2) | version u8 | kind u8 | session u32
@@ -11,6 +11,18 @@
 //! leave     (empty)                                       receiver → sender
 //! report    see [`Report`]                                receiver → sender, 5 Hz
 //! nack      count u8 | seq u32 × count (≤ 64)              receiver → sender: resend these
+//! setoffset offset_ns i64                                   sender → receiver: manual trim
+//! pairreq   nonce u64 | name_len u8 | name | spake (33 B)   receiver → sender, plaintext
+//! pairrsp   nonce u64 | spake (33 B) | confirm (32 B)       sender → receiver, plaintext
+//! pairrej   nonce u64 | reason u8                           sender → receiver, plaintext
+//! sealed    counter u64 | ChaCha20-Poly1305(inner datagram) every other message once paired
+//! ```
+//!
+//! Only the three pairing messages travel in plaintext; everything else is
+//! wrapped in `sealed` by `crossfeed-net` (the session field of a sealed
+//! datagram is 0 and the common header is the AEAD's associated data).
+//!
+//! ```text
 //! ```
 //!
 //! Subscribe doubles as the keepalive; a sender drops receivers it has not
@@ -24,7 +36,7 @@
 use std::fmt;
 
 pub const MAGIC: [u8; 2] = *b"CF";
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 pub const COMMON_LEN: usize = 8;
 pub const AUDIO_HEADER_LEN: usize = COMMON_LEN + 28;
 /// Keep datagrams under a 1500-byte Ethernet MTU (minus IP/UDP headers).
@@ -38,6 +50,20 @@ const KIND_WELCOME: u8 = 5;
 const KIND_LEAVE: u8 = 6;
 const KIND_REPORT: u8 = 7;
 const KIND_NACK: u8 = 8;
+/// Authenticated-encrypted wrapper; handled by `crossfeed-net`.
+pub const KIND_SEALED: u8 = 9;
+const KIND_SET_OFFSET: u8 = 10;
+const KIND_PAIR_REQ: u8 = 11;
+const KIND_PAIR_RSP: u8 = 12;
+const KIND_PAIR_REJ: u8 = 13;
+
+/// Why a sender refused to pair.
+pub const REJECT_RATE_LIMIT: u8 = 1;
+
+/// True if `buf` is a sealed (encrypted) Crossfeed datagram.
+pub fn is_sealed(buf: &[u8]) -> bool {
+    buf.len() >= COMMON_LEN && buf[0..2] == MAGIC && buf[2] == VERSION && buf[3] == KIND_SEALED
+}
 const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1 + 8 * 2;
 
 /// Receiver health, sent back to the sender for its diagnostics view.
@@ -118,6 +144,10 @@ pub enum Message {
     Leave,
     Report { session: u32, report: Report },
     Nack { session: u32, seqs: Vec<u32> },
+    SetOffset { session: u32, offset_ns: i64 },
+    PairRequest { nonce: u64, name: String, spake: Vec<u8> },
+    PairResponse { nonce: u64, spake: Vec<u8>, confirm: [u8; 32] },
+    PairReject { nonce: u64, reason: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +266,34 @@ impl Message {
                 out.push(r.state);
                 out.extend_from_slice(&r.recovered.to_le_bytes());
                 out.extend_from_slice(&r.abandoned.to_le_bytes());
+            }
+            Message::SetOffset { session, offset_ns } => {
+                put_common(out, KIND_SET_OFFSET, *session);
+                out.extend_from_slice(&offset_ns.to_le_bytes());
+            }
+            Message::PairRequest { nonce, name, spake } => {
+                put_common(out, KIND_PAIR_REQ, 0);
+                out.extend_from_slice(&nonce.to_le_bytes());
+                let mut end = name.len().min(63);
+                while !name.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.push(end as u8);
+                out.extend_from_slice(&name.as_bytes()[..end]);
+                out.push(spake.len().min(255) as u8);
+                out.extend_from_slice(&spake[..spake.len().min(255)]);
+            }
+            Message::PairResponse { nonce, spake, confirm } => {
+                put_common(out, KIND_PAIR_RSP, 0);
+                out.extend_from_slice(&nonce.to_le_bytes());
+                out.push(spake.len().min(255) as u8);
+                out.extend_from_slice(&spake[..spake.len().min(255)]);
+                out.extend_from_slice(confirm);
+            }
+            Message::PairReject { nonce, reason } => {
+                put_common(out, KIND_PAIR_REJ, 0);
+                out.extend_from_slice(&nonce.to_le_bytes());
+                out.push(*reason);
             }
             Message::Nack { session, seqs } => {
                 put_common(out, KIND_NACK, *session);
@@ -361,6 +419,33 @@ impl Message {
                     },
                 })
             }
+            KIND_SET_OFFSET => {
+                if buf.len() < COMMON_LEN + 8 {
+                    return Err(DecodeError::TooShort);
+                }
+                Ok(Message::SetOffset { session, offset_ns: u64_at(buf, 8) as i64 })
+            }
+            KIND_PAIR_REQ => {
+                let nonce = u64_at(buf.get(..16).ok_or(DecodeError::TooShort)?, 8);
+                let nl = *buf.get(16).ok_or(DecodeError::TooShort)? as usize;
+                let name = buf.get(17..17 + nl).ok_or(DecodeError::TooShort)?;
+                let sl = *buf.get(17 + nl).ok_or(DecodeError::TooShort)? as usize;
+                let spake = buf.get(18 + nl..18 + nl + sl).ok_or(DecodeError::TooShort)?;
+                Ok(Message::PairRequest { nonce, name: String::from_utf8_lossy(name).into_owned(), spake: spake.to_vec() })
+            }
+            KIND_PAIR_RSP => {
+                let nonce = u64_at(buf.get(..16).ok_or(DecodeError::TooShort)?, 8);
+                let sl = *buf.get(16).ok_or(DecodeError::TooShort)? as usize;
+                let spake = buf.get(17..17 + sl).ok_or(DecodeError::TooShort)?;
+                let c = buf.get(17 + sl..17 + sl + 32).ok_or(DecodeError::TooShort)?;
+                let mut confirm = [0u8; 32];
+                confirm.copy_from_slice(c);
+                Ok(Message::PairResponse { nonce, spake: spake.to_vec(), confirm })
+            }
+            KIND_PAIR_REJ => {
+                let nonce = u64_at(buf.get(..16).ok_or(DecodeError::TooShort)?, 8);
+                Ok(Message::PairReject { nonce, reason: *buf.get(16).ok_or(DecodeError::TooShort)? })
+            }
             KIND_NACK => {
                 let n = *buf.get(8).ok_or(DecodeError::TooShort)? as usize;
                 let body = buf.get(9..9 + 4 * n).ok_or(DecodeError::TooShort)?;
@@ -452,6 +537,10 @@ mod tests {
                 },
             },
             Message::Nack { session: 7, seqs: vec![1, u32::MAX, 42] },
+            Message::SetOffset { session: 7, offset_ns: -4_200_000 },
+            Message::PairRequest { nonce: u64::MAX - 3, name: "客厅 pc".into(), spake: vec![9; 33] },
+            Message::PairResponse { nonce: 5, spake: vec![1; 33], confirm: [7; 32] },
+            Message::PairReject { nonce: 5, reason: REJECT_RATE_LIMIT },
         ] {
             m.encode(&mut buf);
             assert_eq!(Message::decode(&buf).unwrap(), m);
@@ -460,8 +549,8 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert_eq!(Message::decode(b"XX\x03\x01\0\0\0\0"), Err(DecodeError::BadMagic));
-        assert_eq!(Message::decode(b"CF\x02\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(2)));
+        assert_eq!(Message::decode(b"XX\x04\x01\0\0\0\0"), Err(DecodeError::BadMagic));
+        assert_eq!(Message::decode(b"CF\x03\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(3)));
         assert_eq!(Message::decode(b"CF"), Err(DecodeError::TooShort));
         let mut buf = Vec::new();
         Message::Audio(pkt(Codec::PcmS16)).encode(&mut buf);

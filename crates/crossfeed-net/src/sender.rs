@@ -1,21 +1,23 @@
-//! Sender session: packetises captured audio, unicasts it to every
-//! subscribed receiver, answers clock requests, and plays the same stream
+//! Sender session: pairs receivers with a 6-digit code, packetises captured
+//! audio, sends it (encrypted, per receiver) to every paired receiver,
+//! answers clock requests, resends lost packets, and plays the same stream
 //! on its own speakers through a local (identity-clock) receiver so the
 //! sender is in sync with the group.
 
-use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossfeed_audio::{now_ns, open_output, CaptureRx, Output, Route};
-use crossfeed_core::packet::{AudioPacket, Codec, Message, Report};
+use crossfeed_core::packet::{is_sealed, AudioPacket, Codec, Message, Report, REJECT_RATE_LIMIT};
 use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ReceiverConfig, ReceiverStats, Sender};
 
 use crate::discovery::{Advert, Role};
+use crate::secure::{answer_pairing, new_code, Opener, Sealer, MAX_PAIR_ATTEMPTS};
 use crate::{sock, Error};
 
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -29,6 +31,8 @@ pub struct SenderOptions {
     pub local_offset_ns: i64,
     pub local_gain: f32,
     pub advertise: bool,
+    /// Pairing code receivers must enter; `None` generates a random one.
+    pub code: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,44 +47,70 @@ struct Peer {
     name: String,
     last_seen: Instant,
     report: Option<Report>,
+    nonce: u64,
+    sealer: Sealer,
+    /// Cached PairResponse, resent if the request is repeated.
+    response: Vec<u8>,
+    /// Has sent an authenticated Subscribe (i.e. the code was right).
+    subscribed: bool,
 }
 
-/// Recently sent datagrams, for retransmission (~5 s at 5 ms packets).
+/// Recently sent audio (plaintext), for retransmission (~5 s at 5 ms packets).
 const HISTORY: usize = 1024;
 
-/// Ring of `(seq, datagram)` indexed by `seq % HISTORY`.
+/// Ring of `(seq, encoded message)` indexed by `seq % HISTORY`.
 type History = Vec<Option<(u32, Vec<u8>)>>;
 
 struct Shared {
     stop: AtomicBool,
     history: Mutex<History>,
-    retransmits: std::sync::atomic::AtomicU64,
+    retransmits: AtomicU64,
     peers: Mutex<HashMap<SocketAddr, Peer>>,
     target_delay_ns: AtomicI64,
+    session: u32,
+    rate: u32,
+    channels: u8,
 }
 
 pub struct SenderHandle {
     shared: Arc<Shared>,
+    socket: UdpSocket,
     threads: Vec<JoinHandle<()>>,
     local: Option<(Arc<Mutex<NetSide>>, Output)>,
     _advert: Option<Advert>,
     pub session: u32,
     pub port: u16,
+    pub code: String,
+    pub name: String,
+}
+
+fn welcome(shared: &Shared, out: &mut Vec<u8>) {
+    Message::Welcome {
+        session: shared.session,
+        sample_rate: shared.rate,
+        channels: shared.channels,
+        target_delay_ns: shared.target_delay_ns.load(Ordering::Relaxed),
+    }
+    .encode(out);
 }
 
 pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<SenderHandle, Error> {
     let socket = sock::udp(SocketAddr::from((Ipv4Addr::UNSPECIFIED, opts.port)))
         .or_else(|_| sock::udp(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))))?;
     let port = socket.local_addr()?.port();
-    let session = (now_ns() as u64 ^ (std::process::id() as u64) << 20).wrapping_mul(0x9E37_79B9_7F4A_7C15) as u32;
+    let code = opts.code.clone().unwrap_or_else(new_code);
+    let session = crate::secure::random_u64() as u32;
     let rate = capture.sample_rate;
     let channels = capture.channels as u8;
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         history: Mutex::new(vec![None; HISTORY]),
-        retransmits: std::sync::atomic::AtomicU64::new(0),
+        retransmits: AtomicU64::new(0),
         peers: Mutex::new(HashMap::new()),
         target_delay_ns: AtomicI64::new(opts.target_delay_ns),
+        session,
+        rate,
+        channels,
     });
 
     // Local playback: same scheduler, identity clock.
@@ -105,64 +135,101 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
 
     let mut threads = Vec::new();
 
-    // Control: clock replies, subscriptions, reports.
+    // Control: pairing, clock replies, subscriptions, NACKs, reports.
     {
         let socket = socket.try_clone()?;
         let shared = shared.clone();
+        let code = code.clone();
         threads.push(std::thread::Builder::new().name("cf-send-ctl".into()).spawn(move || {
             let mut buf = [0u8; 2048];
-            let mut out = Vec::with_capacity(64);
+            let (mut plain, mut out, mut sealed) = (Vec::new(), Vec::with_capacity(128), Vec::with_capacity(1600));
+            let mut openers: HashMap<SocketAddr, Opener> = HashMap::new();
+            let mut attempts: HashMap<IpAddr, VecDeque<Instant>> = HashMap::new();
             while !shared.stop.load(Ordering::Relaxed) {
                 let Ok((n, from)) = socket.recv_from(&mut buf) else {
-                    prune(&shared);
+                    prune(&shared, &mut openers);
                     continue;
                 };
                 let t2 = now_ns();
-                match Message::decode(&buf[..n]) {
-                    Ok(Message::ClockRequest { id, t1, .. }) => {
+                let dgram = &buf[..n];
+
+                if !is_sealed(dgram) {
+                    // Only pairing travels in plaintext.
+                    let Ok(Message::PairRequest { nonce, name, spake }) = Message::decode(dgram) else { continue };
+                    let mut peers = shared.peers.lock().unwrap();
+                    if let Some(p) = peers.get(&from).filter(|p| p.nonce == nonce) {
+                        let _ = socket.send_to(&p.response, from);
+                        continue;
+                    }
+                    let recent = attempts.entry(from.ip()).or_default();
+                    recent.retain(|t| t.elapsed() < Duration::from_secs(60));
+                    if recent.len() >= MAX_PAIR_ATTEMPTS {
+                        Message::PairReject { nonce, reason: REJECT_RATE_LIMIT }.encode(&mut out);
+                        let _ = socket.send_to(&out, from);
+                        continue;
+                    }
+                    recent.push_back(Instant::now());
+                    let Ok(reply) = answer_pairing(&code, nonce, &spake) else { continue };
+                    Message::PairResponse { nonce, spake: reply.message, confirm: reply.confirm }.encode(&mut out);
+                    let _ = socket.send_to(&out, from);
+                    openers.insert(from, reply.opener);
+                    peers.insert(
+                        from,
+                        Peer {
+                            name,
+                            last_seen: Instant::now(),
+                            report: None,
+                            nonce,
+                            sealer: reply.sealer,
+                            response: out.clone(),
+                            subscribed: false,
+                        },
+                    );
+                    continue;
+                }
+
+                let Some(opener) = openers.get_mut(&from) else { continue };
+                if !opener.open(dgram, &mut plain) {
+                    continue;
+                }
+                let Ok(msg) = Message::decode(&plain) else { continue };
+                let mut peers = shared.peers.lock().unwrap();
+                let Some(peer) = peers.get_mut(&from) else { continue };
+                peer.last_seen = Instant::now();
+                match msg {
+                    Message::ClockRequest { id, t1, .. } => {
                         let t3 = now_ns();
                         Message::ClockResponse { session, id, t1, t2, t3 }.encode(&mut out);
-                        let _ = socket.send_to(&out, from);
+                        peer.sealer.seal(&out, &mut sealed);
+                        let _ = socket.send_to(&sealed, from);
                     }
-                    Ok(Message::Subscribe { name }) => {
-                        let mut peers = shared.peers.lock().unwrap();
-                        let fresh = !peers.contains_key(&from);
-                        let p = peers.entry(from).or_insert(Peer { name: name.clone(), last_seen: Instant::now(), report: None });
-                        p.last_seen = Instant::now();
-                        p.name = name;
-                        drop(peers);
-                        Message::Welcome {
-                            session,
-                            sample_rate: rate,
-                            channels,
-                            target_delay_ns: shared.target_delay_ns.load(Ordering::Relaxed),
+                    Message::Subscribe { name } => {
+                        if !peer.subscribed {
+                            eprintln!("+ receiver {name} ({from})");
                         }
-                        .encode(&mut out);
-                        let _ = socket.send_to(&out, from);
-                        if fresh {
-                            eprintln!("+ receiver {from}");
-                        }
+                        peer.subscribed = true;
+                        peer.name = name;
+                        welcome(&shared, &mut out);
+                        peer.sealer.seal(&out, &mut sealed);
+                        let _ = socket.send_to(&sealed, from);
                     }
-                    Ok(Message::Nack { seqs, .. }) => {
+                    Message::Nack { seqs, .. } => {
                         let h = shared.history.lock().unwrap();
                         for s in seqs {
                             if let Some((seq, bytes)) = &h[s as usize % HISTORY] {
                                 if *seq == s {
-                                    let _ = socket.send_to(bytes, from);
+                                    peer.sealer.seal(bytes, &mut sealed);
+                                    let _ = socket.send_to(&sealed, from);
                                     shared.retransmits.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
                         }
                     }
-                    Ok(Message::Leave)
-                        if shared.peers.lock().unwrap().remove(&from).is_some() => {
-                            eprintln!("- receiver {from} (left)");
-                        }
-                    Ok(Message::Report { report, .. }) => {
-                        if let Some(p) = shared.peers.lock().unwrap().get_mut(&from) {
-                            p.report = Some(report);
-                            p.last_seen = Instant::now();
-                        }
+                    Message::Report { report, .. } => peer.report = Some(report),
+                    Message::Leave => {
+                        eprintln!("- receiver {} ({from}) left", peer.name);
+                        peers.remove(&from);
+                        openers.remove(&from);
                     }
                     _ => {}
                 }
@@ -170,16 +237,16 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         })?);
     }
 
-    // Audio: capture → packets → every peer + local speakers.
+    // Audio: capture → packets → every paired receiver + local speakers.
     {
         let shared = shared.clone();
+        let socket = socket.try_clone()?;
         let local_net = local.as_ref().map(|(n, _)| n.clone());
         threads.push(std::thread::Builder::new().name("cf-send-audio".into()).spawn(move || {
             let mut packer = Sender::new(session, rate, channels, Codec::PcmS16);
             let mut block = Vec::new();
             let mut packets: Vec<AudioPacket> = Vec::new();
-            let mut wire = Vec::with_capacity(1500);
-            let mut targets: Vec<SocketAddr> = Vec::new();
+            let (mut wire, mut sealed) = (Vec::with_capacity(1500), Vec::with_capacity(1600));
             while !shared.stop.load(Ordering::Relaxed) {
                 let Some(info) = capture.pop(&mut block) else {
                     std::thread::sleep(Duration::from_millis(1));
@@ -187,15 +254,11 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                 };
                 packets.clear();
                 packer.push(&block, info.capture_ns, &mut packets);
-                if packets.is_empty() {
-                    continue;
-                }
-                targets.clear();
-                targets.extend(shared.peers.lock().unwrap().keys().copied());
                 for p in &packets {
                     Message::Audio(p.clone()).encode(&mut wire);
-                    for t in &targets {
-                        let _ = socket.send_to(&wire, t);
+                    for (addr, peer) in shared.peers.lock().unwrap().iter().filter(|(_, p)| p.subscribed) {
+                        peer.sealer.seal(&wire, &mut sealed);
+                        let _ = socket.send_to(&sealed, addr);
                     }
                     {
                         let mut h = shared.history.lock().unwrap();
@@ -218,20 +281,24 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     }
 
     let advert = if opts.advertise { Some(Advert::register(&opts.name, Role::Sender, port)?) } else { None };
-    Ok(SenderHandle { shared, threads, local, _advert: advert, session, port })
+    Ok(SenderHandle { shared, socket, threads, local, _advert: advert, session, port, code, name: opts.name })
 }
 
-fn prune(shared: &Shared) {
+fn prune(shared: &Shared, openers: &mut HashMap<SocketAddr, Opener>) {
     shared.peers.lock().unwrap().retain(|addr, p| {
         let keep = p.last_seen.elapsed() < PEER_TIMEOUT;
         if !keep {
-            eprintln!("- receiver {addr} (timed out)");
+            if p.subscribed {
+                eprintln!("- receiver {} ({addr}) timed out", p.name);
+            }
+            openers.remove(addr);
         }
         keep
     });
 }
 
 impl SenderHandle {
+    /// Paired receivers (those that proved the code).
     pub fn peers(&self) -> Vec<PeerStatus> {
         let mut v: Vec<PeerStatus> = self
             .shared
@@ -239,6 +306,7 @@ impl SenderHandle {
             .lock()
             .unwrap()
             .iter()
+            .filter(|(_, p)| p.subscribed)
             .map(|(a, p)| PeerStatus { name: p.name.clone(), addr: *a, report: p.report, last_seen_ms: p.last_seen.elapsed().as_millis() as u64 })
             .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -264,6 +332,35 @@ impl SenderHandle {
         if let Some((n, _)) = &self.local {
             n.lock().unwrap().set_user_offset_ns(ns);
         }
+    }
+
+    /// Set a receiver's manual trim remotely.
+    pub fn set_peer_offset_ns(&self, addr: SocketAddr, ns: i64) -> Result<(), Error> {
+        let peers = self.shared.peers.lock().unwrap();
+        let peer = peers.get(&addr).ok_or("no such receiver")?;
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
+        Message::SetOffset { session: self.session, offset_ns: ns }.encode(&mut out);
+        peer.sealer.seal(&out, &mut sealed);
+        self.socket.send_to(&sealed, addr)?;
+        Ok(())
+    }
+
+    /// Change the shared delay for everyone (every device re-seeks once).
+    pub fn set_target_delay_ns(&self, ns: i64) {
+        self.shared.target_delay_ns.store(ns, Ordering::Relaxed);
+        if let Some((n, _)) = &self.local {
+            n.lock().unwrap().set_target_delay_ns(ns);
+        }
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
+        welcome(&self.shared, &mut out);
+        for (addr, p) in self.shared.peers.lock().unwrap().iter().filter(|(_, p)| p.subscribed) {
+            p.sealer.seal(&out, &mut sealed);
+            let _ = self.socket.send_to(&sealed, addr);
+        }
+    }
+
+    pub fn target_delay_ns(&self) -> i64 {
+        self.shared.target_delay_ns.load(Ordering::Relaxed)
     }
 }
 

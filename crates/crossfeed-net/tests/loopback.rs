@@ -1,0 +1,85 @@
+//! End-to-end over the loopback interface: pairing, encryption, remote
+//! offset, reports. Skipped where no audio output exists (headless CI).
+
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+use crossfeed_audio::{capture_channel, open_output, Route, ToneSource};
+use crossfeed_net::{start_receiver, start_sender, ReceiverOptions, SenderOptions};
+
+fn receiver(port: u16, code: &str) -> Result<crossfeed_net::ReceiverHandle, crossfeed_net::Error> {
+    start_receiver(ReceiverOptions {
+        name: "test-rx".into(),
+        sender: SocketAddr::from(([127, 0, 0, 1], port)),
+        output: None,
+        route: Route::Stereo,
+        user_offset_ns: 0,
+        advertise: false,
+        gain: 0.0,
+        test_outage: None,
+        recovery: true,
+        code: code.into(),
+    })
+}
+
+#[test]
+fn pair_stream_and_control_over_loopback() {
+    if open_output(None).is_err() {
+        eprintln!("no audio output device; skipping");
+        return;
+    }
+    let (tx, rx) = capture_channel(48_000, 2);
+    let _tone = ToneSource::start(48_000, tx);
+    let sender = start_sender(
+        SenderOptions {
+            name: "test-tx".into(),
+            port: 0,
+            target_delay_ns: 200_000_000,
+            local_output: None,
+            local_offset_ns: 0,
+            local_gain: 0.0,
+            advertise: false,
+            code: Some("246810".into()),
+        },
+        rx,
+    )
+    .unwrap();
+
+    let err = receiver(sender.port, "246811").err().expect("wrong code must fail");
+    assert!(err.to_string().contains("wrong pairing code"), "{err}");
+    assert!(receiver(sender.port, "12345").is_err(), "5-digit code must be refused");
+
+    let rx = receiver(sender.port, "246 810").unwrap();
+    let t = Instant::now();
+    let peer = loop {
+        if let Some(p) = sender.peers().into_iter().find(|p| p.report.is_some()) {
+            break p;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "no report from receiver");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(peer.name, "test-rx");
+    assert_eq!(sender.peers().len(), 1, "the wrong-code attempt must not count as a receiver");
+
+    sender.set_peer_offset_ns(peer.addr, -4_200_000).unwrap();
+    let t = Instant::now();
+    while rx.user_offset_ns() != -4_200_000 {
+        assert!(t.elapsed() < Duration::from_secs(2), "remote offset not applied");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let t = Instant::now();
+    loop {
+        let r = sender.peers()[0].report.unwrap();
+        if (r.user_offset_ms + 4.2).abs() < 1e-3 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(2), "report does not show the new offset");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(rx);
+    let t = Instant::now();
+    while !sender.peers().is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(2), "Leave not processed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

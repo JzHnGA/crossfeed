@@ -123,10 +123,13 @@ pub fn send(a: &Args) -> R {
             local_offset_ns: (a.num("local-offset", 0.0) * 1e6) as i64,
             local_gain: if a.has("mute") { 0.0 } else { 1.0 },
             advertise: true,
+            code: a.str("code").map(|c| crossfeed_net::secure::normalize_code(&c).unwrap_or_else(|| die("--code must be 6 digits"))),
         },
         rx,
     )?;
     println!("sending \"{name}\" on UDP {} · session {:08x} · {}", handle.port, handle.session, capture.description());
+    let c = &handle.code;
+    println!("pairing code: {} {}   (receivers: crossfeed receive --code {c})", &c[..3], &c[3..]);
     if let Some(o) = handle.local_output_name() {
         println!("local playback on: {o}");
     }
@@ -144,8 +147,8 @@ pub fn send(a: &Args) -> R {
         for p in peers {
             match p.report {
                 Some(r) => println!(
-                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  recovered {}  gaps {}  lost {}  resync {}",
-                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.recovered, r.abandoned, r.missing_frames, r.resyncs
+                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  recovered {}  gaps {}  late {}  lost {}  resync {}",
+                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.recovered, r.abandoned, r.late_packets, r.missing_frames, r.resyncs
                 ),
                 None => println!("        {:<24} (no report yet)", p.name),
             }
@@ -181,7 +184,19 @@ pub fn receive(a: &Args) -> R {
         Some("right") => Route::RightOnly,
         _ => die("--route must be stereo, left or right"),
     };
+    let code = match a.str("code") {
+        Some(c) => c,
+        None => {
+            use std::io::Write;
+            print!("pairing code shown by the sender: ");
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            line
+        }
+    };
     let h = start_receiver(ReceiverOptions {
+        code,
         name: a.str("name").unwrap_or_else(device_name),
         sender,
         output: a.str("output").or_else(crossfeed_audio::system::suggested_local_output),
