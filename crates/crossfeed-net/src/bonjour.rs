@@ -141,7 +141,7 @@ pub fn browse(service: &str, wait: Duration) -> Result<Vec<Peer>, crate::Error> 
         });
     }
     // One entry per service: prefer a LAN address over loopback.
-    peers.sort_by(|a, b| (a.name.clone(), a.addr.ip().is_loopback()).cmp(&(b.name.clone(), b.addr.ip().is_loopback())));
+    peers.sort_by_key(|p| (p.name.clone(), p.addr.ip().is_loopback()));
     peers.dedup_by(|a, b| a.name == b.name && a.role == b.role);
     Ok(peers)
 }
