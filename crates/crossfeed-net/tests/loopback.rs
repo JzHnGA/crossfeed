@@ -115,17 +115,30 @@ fn pair_stream_and_control_over_loopback() {
     }
     // Auto shared delay: a slow device (here: a −400 ms trim, as a
     // Bluetooth speaker would need) raises it; removing the trim lowers it.
+    // Settle first so the baseline covers the device's own reported latency
+    // (e.g. a connected pair of AirPods), then compare relative to it.
+    let t = Instant::now();
+    loop {
+        let before = sender.target_delay_ns();
+        sender.maintain();
+        if (sender.target_delay_ns() - before).abs() < 10_000_000 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(3), "delay never settled");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let baseline = sender.target_delay_ns();
     sender.set_peer_offset_ns(peer.addr, -400_000_000).unwrap();
     let t = Instant::now();
-    while sender.target_delay_ns() < 530_000_000 {
+    while sender.target_delay_ns() < baseline + 250_000_000 {
         sender.maintain();
-        assert!(t.elapsed() < Duration::from_secs(3), "auto delay not raised: {} ms", sender.target_delay_ns() / 1_000_000);
+        assert!(t.elapsed() < Duration::from_secs(3), "auto delay not raised: {} → {} ms", baseline / 1_000_000, sender.target_delay_ns() / 1_000_000);
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(sender.delay_reason().contains("test-rx"), "{}", sender.delay_reason());
     sender.set_peer_offset_ns(peer.addr, 0).unwrap();
     let t = Instant::now();
-    while sender.target_delay_ns() > 210_000_000 {
+    while sender.target_delay_ns() > baseline + 60_000_000 {
         sender.maintain();
         assert!(t.elapsed() < Duration::from_secs(3), "auto delay not lowered: {} ms", sender.target_delay_ns() / 1_000_000);
         std::thread::sleep(Duration::from_millis(50));

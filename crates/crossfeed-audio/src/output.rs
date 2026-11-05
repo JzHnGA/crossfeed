@@ -91,58 +91,75 @@ impl OutputDevice {
     /// `stereo` (interleaved L/R) with audio whose first frame reaches the
     /// DAC at `presentation_ns` on [`crate::now_ns`]'s timeline. It runs on
     /// the real-time audio thread.
-    pub fn start<F>(self, route: Route, mut render: F) -> Result<Output, Error>
+    ///
+    /// The stream build runs on a helper thread with a timeout: some virtual
+    /// devices (Steam Streaming, Zoom, …) never answer `build_output_stream`,
+    /// which would otherwise hang the whole session.
+    pub fn start<F>(self, route: Route, render: F) -> Result<Output, Error>
     where
         F: FnMut(&mut [f32], i64) + Send + 'static,
     {
         const CHUNK: usize = 4096;
         let ch = self.channels();
         let rate = self.sample_rate() as f64;
-        let mut stereo = vec![0.0f32; CHUNK * 2];
+        let sample_rate = self.sample_rate();
         let failed = Arc::new(AtomicBool::new(false));
-        let failed_cb = failed.clone();
         let lead = Arc::new(AtomicI64::new(0));
-        let lead_cb = lead.clone();
         let transport = output_transport(&self.name);
+        let name = self.name.clone();
+        let config = self.config;
 
-        let stream = self.device.build_output_stream::<f32, _, _>(
-            self.config,
-            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                let playback = info.timestamp().playback.as_nanos() as i64;
-                // What the driver says: time from now until this buffer is heard.
-                lead_cb.store(playback - now_ns(), Ordering::Relaxed);
-                let frames = data.len() / ch;
-                let mut done = 0;
-                while done < frames {
-                    let n = (frames - done).min(CHUNK);
-                    let t = playback + (done as f64 * 1e9 / rate) as i64;
-                    let buf = &mut stereo[..n * 2];
-                    render(buf, t);
-                    let out = &mut data[done * ch..(done + n) * ch];
-                    for (o, s) in out.chunks_exact_mut(ch).zip(buf.chunks_exact(2)) {
-                        o.fill(0.0);
-                        match route {
-                            Route::Stereo => {
-                                o[0] = s[0];
-                                if ch > 1 {
-                                    o[1] = s[1];
+        let (failed_cb, lead_cb) = (failed.clone(), lead.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let builder = std::thread::Builder::new().name("cf-output-build".into());
+        builder.spawn(move || {
+            let mut render = render;
+            let mut stereo = vec![0.0f32; CHUNK * 2];
+            let r = self.device.build_output_stream::<f32, _, _>(
+                config,
+                move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    let playback = info.timestamp().playback.as_nanos() as i64;
+                    lead_cb.store(playback - now_ns(), Ordering::Relaxed);
+                    let frames = data.len() / ch;
+                    let mut done = 0;
+                    while done < frames {
+                        let n = (frames - done).min(CHUNK);
+                        let t = playback + (done as f64 * 1e9 / rate) as i64;
+                        let buf = &mut stereo[..n * 2];
+                        render(buf, t);
+                        let out = &mut data[done * ch..(done + n) * ch];
+                        for (o, s) in out.chunks_exact_mut(ch).zip(buf.chunks_exact(2)) {
+                            o.fill(0.0);
+                            match route {
+                                Route::Stereo => {
+                                    o[0] = s[0];
+                                    if ch > 1 {
+                                        o[1] = s[1];
+                                    }
                                 }
+                                Route::LeftOnly => o[0] = 0.5 * (s[0] + s[1]),
+                                Route::RightOnly => o[ch.min(2) - 1] = 0.5 * (s[0] + s[1]),
                             }
-                            Route::LeftOnly => o[0] = 0.5 * (s[0] + s[1]),
-                            Route::RightOnly => o[ch.min(2) - 1] = 0.5 * (s[0] + s[1]),
                         }
+                        done += n;
                     }
-                    done += n;
-                }
-            },
-            move |err| {
-                eprintln!("output stream error: {err}");
-                failed_cb.store(true, Ordering::Relaxed);
-            },
-            None,
-        )?;
+                },
+                move |err| {
+                    eprintln!("output stream error: {err}");
+                    failed_cb.store(true, Ordering::Relaxed);
+                },
+                None,
+            );
+            let _ = tx.send(r.map_err(|e| -> crate::Error { Box::new(e) }));
+        })?;
+
+        let stream = match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(format!("output device \"{name}\" did not respond in 3 s (virtual device?); giving up").into()),
+        };
         stream.play()?;
-        Ok(Output { _stream: stream, failed, lead, transport, name: self.name, sample_rate: self.config.sample_rate })
+        Ok(Output { _stream: stream, failed, lead, transport, name, sample_rate })
     }
 }
 

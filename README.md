@@ -126,6 +126,12 @@ scheduler with its own clock, so it stays in sync with every receiver.
   Crossfeed captures it with WASAPI loopback and plays the delayed copy on your
   real speakers (auto-selected, or `--output NAME`). `crossfeed doctor` checks this.
 
+**Windows limitation — exclusive mode.** Apps that open an audio device in
+exclusive (WASAPI) mode bypass loopback capture, so their sound never reaches
+Crossfeed. This is rare (games using `--exclusive-mode`, some ASIO/WASAPI
+"bit-perfect" players); most apps use shared mode and are captured fine. There
+is no workaround short of a virtual driver (milestone 7).
+
 **Windows hardware test:** `.\scripts\windows-test.ps1 [-Sender IP:PORT] [-Send]`
 writes `crossfeed-windows-test.txt`. CI builds and tests on macOS and Windows
 and uploads the CLI as an artifact.
