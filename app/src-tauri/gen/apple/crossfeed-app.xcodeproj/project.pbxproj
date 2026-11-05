@@ -160,14 +160,14 @@
 			path = ../../src;
 			sourceTree = "<group>";
 		};
-		"TEMP_5B61CA27-FA60-4E92-8DC2-B35F34D7E94C" /* arm64 */ = {
+		"TEMP_8CF0F708-D153-42C9-AE5C-67D730D0F32D" /* arm64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
 			path = arm64;
 			sourceTree = "<group>";
 		};
-		"TEMP_886CEFAA-F73F-41F6-A5EC-21C3A4066904" /* x86_64 */ = {
+		"TEMP_EECCCC70-6957-4010-8B44-EC6517F20A53" /* x86_64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
@@ -206,6 +206,10 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
+					B613598B827B0FC3DA1065F5 = {
+						DevelopmentTeam = 8353QP93F5;
+						ProvisioningStyle = Automatic;
+					};
 				};
 			};
 			buildConfigurationList = 67EBB7744402E16B56846015 /* Build configuration list for PBXProject "crossfeed-app" */;
@@ -405,6 +409,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "crossfeed-app_iOS/crossfeed-app_iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8353QP93F5;
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -436,6 +442,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "crossfeed-app_iOS/crossfeed-app_iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8353QP93F5;
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (

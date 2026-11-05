@@ -205,6 +205,7 @@ pub fn receive(a: &Args) -> R {
     };
     let h = start_receiver(ReceiverOptions {
         code,
+        record_clock: a.str("record-clock").map(std::path::PathBuf::from),
         volume: a.num("volume", 100.0) as f32 / 100.0,
         name: a.str("name").unwrap_or_else(device_name),
         sender,

@@ -20,6 +20,7 @@ fn receiver(port: u16, code: &str) -> Result<crossfeed_net::ReceiverHandle, cros
         recovery: true,
         code: code.into(),
         volume: 1.0,
+        record_clock: None,
     })
 }
 

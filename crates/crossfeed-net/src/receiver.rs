@@ -37,6 +37,9 @@ pub struct ReceiverOptions {
     pub code: String,
     /// Initial output volume 0–1 (gain = volume²).
     pub volume: f32,
+    /// Record every clock exchange (t1 t2 t3 t4, one per line) for offline
+    /// replay / filter tuning (`crossfeed replay-clock`).
+    pub record_clock: Option<std::path::PathBuf>,
 }
 
 pub struct ReceiverHandle {
@@ -141,7 +144,14 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let (net, loss, stop, sender) = (net.clone(), loss.clone(), stop.clone(), opts.sender);
         let (test_outage, recovery) = (opts.test_outage, opts.recovery);
         let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
+        let recorder = opts.record_clock.map(|p| {
+            let mut f = std::fs::File::create(&p).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+            use std::io::Write;
+            writeln!(f, "# t1 t2 t3 t4 (ns)").map_err(|e| e.to_string())?;
+            Ok::<_, String>(std::io::BufWriter::new(f))
+        }).transpose()?;
         threads.push(std::thread::Builder::new().name("cf-recv-in".into()).spawn(move || {
+            let mut recorder = recorder;
             let mut buf = [0u8; 2048];
             let mut seqs = Vec::new();
             let mut out = Vec::with_capacity(300);
@@ -185,7 +195,11 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         net.lock().unwrap().set_user_offset_ns(ns);
                     }
                     Ok(Message::ClockResponse { t1, t2, t3, .. }) => {
-                        net.lock().unwrap().on_clock_sample(ClockSample { t1, t2, t3, t4 })
+                        net.lock().unwrap().on_clock_sample(ClockSample { t1, t2, t3, t4 });
+                        if let Some(w) = recorder.as_mut() {
+                            use std::io::Write;
+                            let _ = writeln!(w, "{t1} {t2} {t3} {t4}");
+                        }
                     }
                     Ok(Message::Welcome { target_delay_ns, .. }) => {
                         net.lock().unwrap().set_target_delay_ns(target_delay_ns);

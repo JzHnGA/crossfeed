@@ -33,6 +33,11 @@ use crate::fit::{fit, Line};
 
 /// Largest plausible relative clock drift.
 const MAX_DRIFT: f64 = 250e-6;
+/// EMA coefficient for the drift estimate, tuned for ~40 exchanges/s.
+/// The true drift is constant, so any fast change is measurement noise; a
+/// ~1 s time constant suppresses the Wi-Fi-induced startup swing without
+/// meaningfully delaying convergence.
+const SLOPE_ALPHA: f64 = 0.025;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockSample {
@@ -157,6 +162,8 @@ pub struct ClockSync {
     line: Option<Line>,
     stats: ClockStats,
     identity: bool,
+    /// Smoothed drift (fraction); the scheduler consumes this.
+    slope: f64,
 }
 
 impl Default for ClockSync {
@@ -174,10 +181,11 @@ impl ClockSync {
             max_buckets: 64,
             min_ready: 16,
             min_bucket_count: 8,
-            min_span_ns: 2_000_000_000,
+            min_span_ns: 1_200_000_000,
             line: None,
             stats: ClockStats::default(),
             identity: false,
+            slope: 0.0,
         }
     }
 
@@ -195,6 +203,7 @@ impl ClockSync {
             self.buckets.clear();
             self.line = None;
             self.stats = ClockStats::default();
+            self.slope = 0.0;
         }
     }
 
@@ -233,8 +242,11 @@ impl ClockSync {
         // θ(t) = (F(t) − B(t)) / 2 as one line anchored at the latest exchange.
         // Real crystal oscillators differ by well under ±250 ppm; a larger
         // slope is noise from a short or congested window (seen in the
-        // first seconds over Wi-Fi), so cap it.
-        let slope = ((f.slope - b.slope) / 2.0).clamp(-MAX_DRIFT, MAX_DRIFT);
+        // first seconds over Wi-Fi), so cap it — and smooth it, because the
+        // true drift is constant while the per-window estimate swings.
+        let raw = ((f.slope - b.slope) / 2.0).clamp(-MAX_DRIFT, MAX_DRIFT);
+        self.slope += (raw - self.slope) * SLOPE_ALPHA;
+        let slope = self.slope;
         let y0 = (f.eval_i(latest) - b.eval_i(latest)) / 2.0;
         let l = Line { x0: latest, y0, slope };
         self.line = Some(l);

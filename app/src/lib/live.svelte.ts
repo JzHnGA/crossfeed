@@ -18,10 +18,47 @@ export const live = $state({
   pick: null as string | null,
   manualAddr: "",
   code: "",
+  /** Auto-join the last sender on startup. */
+  autoConnect: localStorage.getItem("crossfeed.autoConnect") !== "0",
+  /** The last sender we paired with, if remembered. */
+  remembered: null as { name: string; addr: string } | null,
 });
 
 const OFFSET_KEY = "crossfeed.offset.";
 const VOLUME_KEY = "crossfeed.volume.";
+const LAST_SENDER_KEY = "crossfeed.lastSender";
+
+/** Remember the sender we just joined, for auto-connect next time. */
+export function rememberSender(name: string, addr: string, code: string) {
+  localStorage.setItem(LAST_SENDER_KEY, JSON.stringify({ name, addr, code }));
+  live.remembered = { name, addr };
+}
+
+export function forgetSender() {
+  localStorage.removeItem(LAST_SENDER_KEY);
+  live.remembered = null;
+}
+
+export function setAutoConnect(on: boolean) {
+  live.autoConnect = on;
+  localStorage.setItem("crossfeed.autoConnect", on ? "1" : "0");
+  if (!on) autoJoinAttempted.clear();
+}
+
+function lastSender(): { name: string; addr: string; code: string } | null {
+  try {
+    const s = JSON.parse(localStorage.getItem(LAST_SENDER_KEY) ?? "");
+    if (s && typeof s.addr === "string" && typeof s.code === "string") {
+      live.remembered = { name: s.name ?? s.addr, addr: s.addr };
+      return s;
+    }
+  } catch {
+    /* not set */
+  }
+  return null;
+}
+
+const autoJoinAttempted = new Set<string>();
 export function savedOffset(name: string): number | null {
   const v = localStorage.getItem(OFFSET_KEY + name);
   return v === null ? null : Number(v);
@@ -114,11 +151,34 @@ export async function scan() {
     live.peers = await liveApi.devices();
     const senders = live.peers.filter((p) => p.role === "sender");
     if (!live.pick && senders.length === 1) live.pick = senders[0].addr;
+    maybeAutoJoin();
   } catch (e) {
     fail(e);
   } finally {
     live.scanning = false;
   }
+}
+
+/** Join the last sender if it is visible and we are idle. */
+function maybeAutoJoin() {
+  if (!live.autoConnect) return;
+  if (live.status?.role !== "idle") return;
+  const s = lastSender();
+  if (!s) return;
+  if (autoJoinAttempted.has(s.addr)) return;
+  const peer = live.peers.find((p) => p.role === "sender" && (p.addr === s.addr || p.name === s.name));
+  if (!peer) return;
+  autoJoinAttempted.add(s.addr);
+  const me = live.status?.name ?? "";
+  void act(() =>
+    liveApi.startReceiver({
+      addr: peer.addr,
+      code: s.code,
+      senderName: peer.name,
+      offsetMs: savedOffset(me) ?? 0,
+      volume: savedVolume(me)?.volume ?? 1,
+    }),
+  );
 }
 
 async function act(f: () => Promise<void>) {
@@ -146,9 +206,11 @@ export function join() {
   }
   const peer = live.peers.find((p) => p.addr === addr);
   const me = live.status?.name ?? "";
-  return act(() =>
-    liveApi.startReceiver({ addr, code: live.code, senderName: peer?.name ?? addr, offsetMs: savedOffset(me) ?? 0, volume: savedVolume(me)?.volume ?? 1 }),
-  );
+  const name = peer?.name ?? addr;
+  return act(() => {
+    rememberSender(name, addr, live.code);
+    return liveApi.startReceiver({ addr, code: live.code, senderName: name, offsetMs: savedOffset(me) ?? 0, volume: savedVolume(me)?.volume ?? 1 });
+  });
 }
 
 export const stop = () => act(() => liveApi.stop());

@@ -3,7 +3,7 @@
   // and run the session. The one action available at any moment is the
   // yellow button.
   import Readout from "./Readout.svelte";
-  import { live, scan, startSend, join, stop, setDelay, setAutoDelay, delaySync } from "../lib/live.svelte";
+  import { live, scan, startSend, join, stop, setDelay, setAutoDelay, delaySync, setAutoConnect, forgetSender } from "../lib/live.svelte";
   import { session } from "../lib/session.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
 
@@ -87,6 +87,13 @@
       <p class="help">{t("relay.targetHelp")}</p>
     </div>
   {:else}
+    {#if live.remembered}
+      <div class="remembered">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="r-name mono">{live.remembered.name}</span>
+        <button class="link" onclick={forgetSender}>{t("live.forget")}</button>
+      </div>
+    {/if}
     <div class="field">
       <span class="label row">{t("live.senders")}
         <button class="link" onclick={scan} disabled={live.scanning}>{live.scanning ? t("live.scanning") : t("live.scan")}</button>
@@ -112,6 +119,9 @@
       <input id="lcode" class="text code-in num" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000 000" bind:value={live.code}
         onkeydown={(e) => e.key === "Enter" && canJoin && join()} />
     </div>
+    <label class="auto" title={t("live.autoConnectHelp")}>
+      <input type="checkbox" checked={live.autoConnect} onchange={(e) => setAutoConnect(e.currentTarget.checked)} /> {t("live.autoConnect")}
+    </label>
   {/if}
 {/if}
 
@@ -150,6 +160,10 @@
   .ends { display: flex; justify-content: space-between; font-size: var(--ef-fs-micro); letter-spacing: var(--ef-tracking-label); text-transform: uppercase; color: var(--text-muted); }
   .auto { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--text); }
   .auto input { accent-color: var(--text-strong); margin: 0; }
+  .remembered { display: flex; align-items: center; gap: var(--ef-space-2); padding: var(--ef-space-2) var(--ef-space-3); background: var(--surface-base); border-radius: var(--ef-radius-pill); font-size: var(--ef-fs-caption); }
+  .remembered .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--locked); flex: none; }
+  .remembered .r-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+  .remembered .link { text-decoration: underline; }
   .raised { margin: 0; font-size: var(--ef-fs-caption); color: var(--text); border-left: var(--ef-accent-bar) solid var(--warn); padding-left: var(--ef-space-2); overflow-wrap: anywhere; }
   .radio { display: flex; align-items: center; gap: var(--ef-space-2); min-height: 32px; cursor: pointer; }
   .radio input { accent-color: var(--text-strong); }

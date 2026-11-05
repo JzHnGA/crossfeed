@@ -26,6 +26,8 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Crossfeed finds and streams to other Crossfeed devices on your local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Crossfeed uses the microphone to measure each speaker&apos;s acoustic delay and align them during calibration.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

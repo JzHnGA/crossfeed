@@ -19,7 +19,7 @@ crossfeed <command> [options]
                                             capture and stream; plays locally in sync
   receive  [--code 6DIGITS] [--sender NAME|IP:PORT] [--output NAME] [--offset MS]
            [--route stereo|left|right] [--channel stereo|left|right|mono]
-           [--name NAME] [--no-recovery]
+           [--name NAME] [--no-recovery] [--record-clock FILE]
            [--test-outage-ms MS --test-outage-every S]   simulate Wi-Fi outages
                                             play a sender's stream in sync
   outputs                                   list output devices

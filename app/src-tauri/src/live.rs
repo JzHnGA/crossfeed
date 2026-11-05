@@ -532,6 +532,7 @@ impl Actor {
             recovery: true,
             code: r.code,
             volume: r.volume,
+            record_clock: None,
         })?;
         let sender_name = if r.sender_name.is_empty() { sender_addr.to_string() } else { r.sender_name };
         self.session = Session::Receiver { handle, sender_name, sender_addr };
