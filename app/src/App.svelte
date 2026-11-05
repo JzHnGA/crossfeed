@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Session from "./screens/Session.svelte";
+  import Calibration from "./screens/Calibration.svelte";
   import { t, crumb, i18n, setLocale } from "./lib/i18n.svelte";
   import { appInfo, type AppInfo } from "./lib/api";
   import { session } from "./lib/session.svelte";
 
-  type Screen = "session";
+  type Screen = "session" | "calibration";
   type Theme = "system" | "dark" | "light";
 
   let screen = $state<Screen>("session");
@@ -26,9 +27,9 @@
     info = await appInfo().catch(() => null);
   });
 
-  const tabs: { id: Screen | "calibration"; key: "nav.session" | "nav.calibration"; locked?: boolean }[] = [
+  const tabs: { id: Screen; key: "nav.session" | "nav.calibration"; locked?: boolean }[] = [
     { id: "session", key: "nav.session" },
-    { id: "calibration", key: "nav.calibration", locked: true },
+    { id: "calibration", key: "nav.calibration" },
   ];
 
   function go(id: (typeof tabs)[number]["id"], locked?: boolean) {
@@ -92,7 +93,11 @@
   {/if}
 
   <main>
-    <Session />
+    {#if screen === "session"}
+      <Session />
+    {:else}
+      <Calibration />
+    {/if}
   </main>
 
   <footer class="sys">

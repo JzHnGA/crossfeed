@@ -7,6 +7,7 @@ pub mod output;
 pub mod system;
 #[cfg(target_os = "ios")]
 pub mod ios_session;
+pub mod mic;
 pub mod transport;
 #[cfg(target_os = "macos")]
 pub mod mac_tap;

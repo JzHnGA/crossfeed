@@ -58,6 +58,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
+        NSMicrophoneUsageDescription: Crossfeed uses the microphone to measure each speaker's acoustic delay and align them during calibration.
         NSLocalNetworkUsageDescription: Crossfeed finds Crossfeed senders on your local network and plays their audio in sync.
         NSBonjourServices: [_crossfeed._udp]
         UIBackgroundModes: [audio]

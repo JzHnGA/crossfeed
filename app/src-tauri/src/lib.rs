@@ -262,6 +262,11 @@ async fn live_set_auto_delay(state: Live<'_>, on: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn live_calibrate(state: Live<'_>) -> Result<Vec<live::CalibrationResult>, String> {
+    blocking!(state, |s| s.calibrate())?
+}
+
+#[tauri::command]
 async fn live_set_delay(state: Live<'_>, ms: f64) -> Result<(), String> {
     blocking!(state, |s| s.set_delay(ms))?
 }
@@ -287,7 +292,8 @@ pub fn run() {
             live_spectra,
             live_outputs,
             live_set_output,
-            live_set_auto_delay
+            live_set_auto_delay,
+            live_calibrate
         ])
         .build(tauri::generate_context!())
         .expect("error while building Crossfeed")

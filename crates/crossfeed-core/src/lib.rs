@@ -19,6 +19,7 @@
 //!   actually is, and corrects the difference by resampling by a few ppm
 //!   ([`resample::SincInterpolator`]) instead of dropping or repeating frames.
 
+pub mod calibrate;
 pub mod clock;
 pub mod fit;
 pub mod jitter;

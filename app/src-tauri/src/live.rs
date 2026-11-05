@@ -105,6 +105,15 @@ pub struct Spectra {
     pub devices: Vec<SpectrumFrame>,
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CalibrationResult {
+    pub name: String,
+    pub measured_delay_ms: f64,
+    pub offset_ms: f64,
+    pub status: String,
+}
+
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveStatus {
@@ -158,6 +167,7 @@ enum Cmd {
     Spectra(Reply<Spectra>),
     Output(String, Option<String>, Reply<Result<(), String>>),
     AutoDelay(bool, Reply<Result<(), String>>),
+    Calibrate(Reply<Result<Vec<CalibrationResult>, String>>),
 }
 
 pub struct LiveService {
@@ -206,6 +216,9 @@ impl LiveService {
     }
     pub fn set_output(&self, id: String, name: Option<String>) -> Result<(), String> {
         self.call(|t| Cmd::Output(id, name, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn calibrate(&self) -> Result<Vec<CalibrationResult>, String> {
+        self.call(Cmd::Calibrate).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn set_auto_delay(&self, on: bool) -> Result<(), String> {
         self.call(|t| Cmd::AutoDelay(on, t)).unwrap_or_else(|| Err("live service stopped".into()))
@@ -441,6 +454,30 @@ impl Actor {
                     },
                 };
                 let _ = reply.send(s);
+            }
+            Cmd::Calibrate(reply) => {
+                let r = match &self.session {
+                    Session::Sender { handle, .. } => {
+                        let mut targets: Vec<crossfeed_net::sender::CalibrationDevice> = Vec::new();
+                        if handle.local_output_name().is_some() {
+                            targets.push(crossfeed_net::sender::CalibrationDevice { addr: None, name: handle.name.clone() });
+                        }
+                        for p in handle.peers() {
+                            targets.push(crossfeed_net::sender::CalibrationDevice { addr: Some(p.addr), name: p.name.clone() });
+                        }
+                        if targets.is_empty() {
+                            Err("no devices to calibrate".into())
+                        } else {
+                            handle.run_calibration(&targets).map(|o| {
+                                o.into_iter()
+                                    .map(|x| CalibrationResult { name: x.name, measured_delay_ms: x.measured_delay_ms, offset_ms: x.offset_ms, status: x.status })
+                                    .collect()
+                            }).map_err(|e| e.to_string())
+                        }
+                    }
+                    _ => Err("calibration runs on the sender".into()),
+                };
+                let _ = reply.send(r);
             }
             Cmd::Delay(ms, reply) => {
                 let r = match &self.session {
