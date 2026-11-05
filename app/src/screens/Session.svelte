@@ -8,8 +8,10 @@
   import OffsetControl from "../components/OffsetControl.svelte";
   import Readout from "../components/Readout.svelte";
   import RelayLive from "../components/RelayLive.svelte";
+  import VolumeControl from "../components/VolumeControl.svelte";
+  import SpectrumBars from "../components/SpectrumBars.svelte";
   import { session, simulate, isStale } from "../lib/session.svelte";
-  import { live, startPolling, stopPolling, setOffset as setLiveOffset } from "../lib/live.svelte";
+  import { live, startPolling, stopPolling, setOffset as setLiveOffset, setVolume as setLiveVolume, allDevices } from "../lib/live.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
   import { level, formatUs, SYNC_TOLERANCE_US } from "../lib/levels";
   import { fromSim, fromLive, type DeviceView } from "../lib/view";
@@ -40,10 +42,12 @@
     if (isLive) live.selected = k;
     else session.selected = Number(k);
   }
-  let sel = $derived(views.find((v) => v.key === selectedKey));
+  let localView = $derived(isLive && status?.local ? fromLive(status.local, 0, status, t("live.thisDevice")) : undefined);
+  let isLocalSel = $derived(isLive && selectedKey === "local" && !!localView);
+  let sel = $derived(isLocalSel ? localView : views.find((v) => v.key === selectedKey));
   let selIdx = $derived(views.findIndex((v) => v.key === selectedKey));
   let simSel = $derived(!isLive && session.selected !== null ? simDevices[session.selected] : undefined);
-  let liveSel = $derived(isLive ? status?.devices.find((d) => d.id === selectedKey) : undefined);
+  let liveSel = $derived(isLive ? allDevices(status).find((d) => d.id === selectedKey) : undefined);
 
   let senderName = $derived(
     !isLive ? t("live.simSender") : status?.role === "receiver" ? (status.senderName ?? "") : (status?.name ?? ""),
@@ -137,6 +141,8 @@
       {senderName}
       remoteSender={isLive && status?.role === "receiver"}
       showSender={!isLive || (status?.role ?? "idle") !== "idle"}
+      senderSpectrum={isLive && status?.role === "sender" ? status.sourceSpectrum : null}
+      senderKey={isLive && status?.local ? "local" : null}
       {emptyTitle}
       {emptyHelp}
       onselect={select}
@@ -161,8 +167,22 @@
   <!-- ── Selected device ── -->
   <aside class="detail" aria-label={t("device.title")}>
     {#if sel}
-      <h2 class="crumb">{crumb("device.title")} <span class="idx num">{String(selIdx + 1).padStart(2, "0")}</span></h2>
+      {#if isLocalSel}
+        <h2 class="crumb">{crumb("stage.sender")} <span class="idx">{t("live.thisDevice")}</span></h2>
+      {:else}
+        <h2 class="crumb">{crumb("device.title")} <span class="idx num">{String(selIdx + 1).padStart(2, "0")}</span></h2>
+      {/if}
       <p class="dev-name mono">{sel.name}</p>
+
+      {#if liveSel}
+        <section class="block">
+          <h3 class="label row">{t("volume.label")}
+            <SpectrumBars bands={liveSel.spectrum} muted={liveSel.muted} width={110} height={18} label={t("live.spectrum")} />
+          </h3>
+          <VolumeControl volume={liveSel.volume} muted={liveSel.muted} onchange={(v, m) => liveSel && setLiveVolume(liveSel.id, liveSel.name, v, m)} />
+          <p class="help">{isLocalSel ? t("volume.helpLocal") : liveSel.kind === "remote" ? t("volume.helpRemote") : t("volume.helpSelf")}</p>
+        </section>
+      {/if}
 
       <section class="block">
         <h3 class="label">{t("device.offset")}</h3>
@@ -263,6 +283,7 @@
     color: var(--text-muted);
     letter-spacing: 0.04em;
   }
+  .label.row { display: flex; justify-content: space-between; align-items: flex-end; }
   .help { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
   .field { display: flex; flex-direction: column; gap: var(--ef-space-2); }
   .field input[type="range"] { width: 100%; accent-color: var(--text-strong); }

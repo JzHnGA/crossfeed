@@ -63,7 +63,7 @@ impl Advert {
             ("role", role.as_str()),
             ("name", name),
             ("os", std::env::consts::OS),
-            ("v", "4"),
+            ("v", "5"),
         ];
         let info = ServiceInfo::new(SERVICE, &instance, &host, "", port, &props[..])?.enable_addr_auto();
         let fullname = info.get_fullname().to_string();

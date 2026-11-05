@@ -91,6 +91,10 @@ export interface LiveDevice {
   latePackets: number;
   missingFrames: number;
   resyncs: number;
+  volume: number;
+  muted: boolean;
+  /** 24 log bands, 40 Hz – 16 kHz, 0–255 (0 = −72 dBFS). */
+  spectrum: number[];
   series: [number, number][];
 }
 
@@ -107,6 +111,8 @@ export interface LiveStatus {
   uptimeS: number;
   retransmits: number;
   capturePeakDb: number | null;
+  local: LiveDevice | null;
+  sourceSpectrum: number[] | null;
   devices: LiveDevice[];
 }
 
@@ -123,12 +129,13 @@ function need() {
 
 export const liveApi = {
   devices: async () => (need(), invoke<LivePeer[]>("live_devices")),
-  startSender: async (request: { source: "system" | "tone"; delayMs: number; localOffsetMs: number }) =>
+  startSender: async (request: { source: "system" | "tone"; delayMs: number; localOffsetMs: number; localVolume: number }) =>
     (need(), invoke<void>("live_start_sender", { request })),
-  startReceiver: async (request: { addr: string; code: string; senderName: string; offsetMs: number }) =>
+  startReceiver: async (request: { addr: string; code: string; senderName: string; offsetMs: number; volume: number }) =>
     (need(), invoke<void>("live_start_receiver", { request })),
   stop: async () => (need(), invoke<void>("live_stop")),
   status: async () => (need(), invoke<LiveStatus>("live_status")),
   setOffset: async (id: string, ms: number) => (need(), invoke<void>("live_set_offset", { id, ms })),
+  setVolume: async (id: string, volume: number, muted: boolean) => (need(), invoke<void>("live_set_volume", { id, volume, muted })),
   setDelay: async (ms: number) => (need(), invoke<void>("live_set_delay", { ms })),
 };

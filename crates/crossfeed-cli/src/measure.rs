@@ -41,6 +41,7 @@ pub fn run(a: &Args) -> R {
             local_output: None,
             local_offset_ns: 0,
             local_gain: 1.0,
+            local_volume: 1.0,
             advertise: false,
             code: None,
         },

@@ -122,6 +122,7 @@ pub fn send(a: &Args) -> R {
             local_output: local,
             local_offset_ns: (a.num("local-offset", 0.0) * 1e6) as i64,
             local_gain: if a.has("mute") { 0.0 } else { 1.0 },
+            local_volume: a.num("volume", 100.0) as f32 / 100.0,
             advertise: true,
             code: a.str("code").map(|c| crossfeed_net::secure::normalize_code(&c).unwrap_or_else(|| die("--code must be 6 digits"))),
         },
@@ -197,6 +198,7 @@ pub fn receive(a: &Args) -> R {
     };
     let h = start_receiver(ReceiverOptions {
         code,
+        volume: a.num("volume", 100.0) as f32 / 100.0,
         name: a.str("name").unwrap_or_else(device_name),
         sender,
         output: a.str("output").or_else(crossfeed_audio::system::suggested_local_output),

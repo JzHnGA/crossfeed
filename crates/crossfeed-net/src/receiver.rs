@@ -14,6 +14,7 @@ use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ClockSample, ReceiverConfig, ReceiverStats, SyncState};
 
 use crate::discovery::{Advert, Role};
+use crate::level::{level, Level};
 use crate::secure::{normalize_code, start_pairing, Sealer};
 use crate::{sock, Error};
 
@@ -33,6 +34,8 @@ pub struct ReceiverOptions {
     pub recovery: bool,
     /// The 6-digit code shown by the sender.
     pub code: String,
+    /// Initial output volume 0–1 (gain = volume²).
+    pub volume: f32,
 }
 
 pub struct ReceiverHandle {
@@ -41,6 +44,7 @@ pub struct ReceiverHandle {
     loss: Arc<Mutex<LossTracker>>,
     sealer: Arc<Sealer>,
     offset_ns: Arc<AtomicI64>,
+    level: Arc<Level>,
     threads: Vec<JoinHandle<()>>,
     socket: UdpSocket,
     sender: SocketAddr,
@@ -123,12 +127,10 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     cfg.target_delay_ns = delay;
     cfg.user_offset_ns = opts.user_offset_ns;
     let (net, mut audio) = rt::split(cfg, false);
-    let gain = opts.gain;
+    let (lvl, mut writer) = level(output_rate, opts.volume, false, opts.gain);
     let output = device.start(opts.route, move |b, t| {
         audio.render(b, t);
-        if gain != 1.0 {
-            b.iter_mut().for_each(|x| *x *= gain);
-        }
+        writer.process(b);
     })?;
     let net = Arc::new(Mutex::new(net));
     // Lost packets stay playable for about the shared delay; stop asking
@@ -143,7 +145,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let socket = socket.try_clone()?;
         let (net, loss, stop, sender) = (net.clone(), loss.clone(), stop.clone(), opts.sender);
         let (test_outage, recovery) = (opts.test_outage, opts.recovery);
-        let (sealer, offset_ns) = (sealer.clone(), offset_ns.clone());
+        let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
         threads.push(std::thread::Builder::new().name("cf-recv-in".into()).spawn(move || {
             let mut buf = [0u8; 2048];
             let mut seqs = Vec::new();
@@ -181,6 +183,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                             let _ = socket.send_to(&sealed, sender);
                         }
                     }
+                    Ok(Message::SetVolume { volume, muted, .. }) => lvl.set(volume, muted),
                     Ok(Message::SetOffset { offset_ns: ns, .. }) => {
                         offset_ns.store(ns, Ordering::Relaxed);
                         net.lock().unwrap().set_user_offset_ns(ns);
@@ -200,7 +203,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let socket = socket.try_clone()?;
         let (net, loss, stop, sender, name) = (net.clone(), loss.clone(), stop.clone(), opts.sender, opts.name.clone());
         let recovery = opts.recovery;
-        let (sealer, offset_ns) = (sealer.clone(), offset_ns.clone());
+        let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
         threads.push(std::thread::Builder::new().name("cf-recv-out".into()).spawn(move || {
             let mut out = Vec::with_capacity(128);
             let mut sealed = Vec::with_capacity(400);
@@ -228,7 +231,10 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     last_report = Instant::now();
                     let s = net.lock().unwrap().stats();
                     let user_offset_ms = offset_ns.load(Ordering::Relaxed) as f32 / 1e6;
-                    let report = to_report(&s, &loss.lock().unwrap().stats(), user_offset_ms);
+                    let mut report = to_report(&s, &loss.lock().unwrap().stats(), user_offset_ms);
+                    report.volume = lvl.volume();
+                    report.muted = lvl.muted();
+                    report.spectrum = lvl.bands();
                     send(Message::Report { session, report }, &mut out);
                 }
                 std::thread::sleep(CLOCK_INTERVAL);
@@ -237,7 +243,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, threads, socket, sender: opts.sender, _output: output, _advert: advert, output_name, output_rate, session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, level: lvl, threads, socket, sender: opts.sender, _output: output, _advert: advert, output_name, output_rate, session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
@@ -263,6 +269,9 @@ pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Repor
         },
         recovered: l.recovered,
         abandoned: l.abandoned,
+        volume: 1.0,
+        muted: false,
+        spectrum: [0; crossfeed_core::spectrum::BANDS],
     }
 }
 
@@ -278,6 +287,19 @@ impl ReceiverHandle {
     pub fn set_user_offset_ns(&self, ns: i64) {
         self.offset_ns.store(ns, Ordering::Relaxed);
         self.net.lock().unwrap().set_user_offset_ns(ns);
+    }
+
+    pub fn set_volume(&self, volume: f32, muted: bool) {
+        self.level.set(volume, muted);
+    }
+
+    pub fn volume(&self) -> (f32, bool) {
+        (self.level.volume(), self.level.muted())
+    }
+
+    /// Spectrum of what this device is playing.
+    pub fn spectrum(&self) -> crossfeed_core::spectrum::Bands {
+        self.level.bands()
     }
 
     pub fn user_offset_ns(&self) -> i64 {

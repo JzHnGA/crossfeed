@@ -2,6 +2,7 @@
 //! is unauthenticated and unencrypted by design; pairing lands in M3).
 
 pub mod discovery;
+pub mod level;
 pub mod receiver;
 pub mod secure;
 pub mod sender;

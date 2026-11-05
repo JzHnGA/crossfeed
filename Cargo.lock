@@ -590,6 +590,7 @@ dependencies = [
  "hkdf",
  "libc",
  "mdns-sd",
+ "rtrb",
  "sha2",
  "socket2",
  "spake2",

@@ -138,7 +138,11 @@ code and plays in sync locally; *Receive* lists senders found on the network
 device; the diagnostics band shows each one's sync error over the last 60 s
 — the engine's own estimate, labelled as such. Offsets apply immediately,
 reach remote receivers over the encrypted channel, and are remembered per
-device name. **Simulation** mode keeps the ground-truth spectrogram view.
+device name. Every device has a volume slider and mute (remote receivers are
+controlled from the sender's screen; gain = volume²) and a live 24-band
+spectrum of what it is actually playing; the sender node shows the source
+spectrum and holds this device's own speakers. **Simulation** mode keeps the
+ground-truth spectrogram view.
 
 ## Running the app
 

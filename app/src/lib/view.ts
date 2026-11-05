@@ -22,6 +22,9 @@ export interface DeviceView {
   offsetMs: number;
   /** Live: loss-recovery summary. */
   note: string;
+  /** Live: what the device is playing (24 bands, 0–255). */
+  spectrum: number[] | null;
+  muted: boolean;
 }
 
 export function fromSim(d: SimDevice): DeviceView {
@@ -40,6 +43,8 @@ export function fromSim(d: SimDevice): DeviceView {
     outputRate: d.outputRate,
     offsetMs: d.offsetMs,
     note: "",
+    spectrum: null,
+    muted: false,
   };
 }
 
@@ -51,7 +56,7 @@ export function fromLive(d: LiveDevice, i: number, s: LiveStatus, thisDevice: st
   return {
     key: d.id,
     index: i,
-    name: d.name.replace(" (this device)", ""),
+    name: d.name,
     link: d.kind === "remote" ? "remote" : thisDevice,
     state: d.state,
     errorUs: d.syncErrorUs,
@@ -63,5 +68,7 @@ export function fromLive(d: LiveDevice, i: number, s: LiveStatus, thisDevice: st
     outputRate: null,
     offsetMs: d.offsetMs,
     note: `${d.recovered} recovered · ${d.gaps} gaps · ${d.latePackets} late`,
+    spectrum: d.spectrum,
+    muted: d.muted,
   };
 }

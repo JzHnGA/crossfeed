@@ -30,6 +30,12 @@ pub struct SendRequest {
     /// Silence this machine's own playback (tests).
     #[serde(default)]
     pub mute: bool,
+    #[serde(default = "one")]
+    pub local_volume: f32,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 #[derive(Deserialize)]
@@ -43,6 +49,8 @@ pub struct ReceiveRequest {
     pub offset_ms: f64,
     #[serde(default)]
     pub mute: bool,
+    #[serde(default = "one")]
+    pub volume: f32,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -65,6 +73,10 @@ pub struct LiveDevice {
     pub late_packets: u64,
     pub missing_frames: u64,
     pub resyncs: u64,
+    pub volume: f32,
+    pub muted: bool,
+    /// What this device is playing, 24 log bands, 0–255.
+    pub spectrum: Vec<u8>,
     pub series: Vec<(f64, f64)>,
 }
 
@@ -84,6 +96,11 @@ pub struct LiveStatus {
     pub uptime_s: f64,
     pub retransmits: u64,
     pub capture_peak_db: Option<f64>,
+    /// Sender only: this machine's own in-sync speakers.
+    pub local: Option<LiveDevice>,
+    /// Sender only: spectrum of the captured source.
+    pub source_spectrum: Option<Vec<u8>>,
+    /// Receivers (sender view) or this device (receiver view).
     pub devices: Vec<LiveDevice>,
 }
 
@@ -105,6 +122,7 @@ enum Cmd {
     Status(Reply<LiveStatus>),
     Offset(String, f64, Reply<Result<(), String>>),
     Delay(f64, Reply<Result<(), String>>),
+    Volume(String, f32, bool, Reply<Result<(), String>>),
 }
 
 pub struct LiveService {
@@ -144,6 +162,9 @@ impl LiveService {
     }
     pub fn set_offset(&self, id: String, ms: f64) -> Result<(), String> {
         self.call(|t| Cmd::Offset(id, ms, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn set_volume(&self, id: String, volume: f32, muted: bool) -> Result<(), String> {
+        self.call(|t| Cmd::Volume(id, volume, muted, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn set_delay(&self, ms: f64) -> Result<(), String> {
         self.call(|t| Cmd::Delay(ms, t)).unwrap_or_else(|| Err("live service stopped".into()))
@@ -278,6 +299,25 @@ impl Actor {
                 };
                 let _ = reply.send(r);
             }
+            Cmd::Volume(id, volume, muted, reply) => {
+                let volume = volume.clamp(0.0, 1.0);
+                let r = match &self.session {
+                    Session::Sender { handle, .. } if id == "local" => {
+                        handle.set_local_volume(volume, muted);
+                        Ok(())
+                    }
+                    Session::Sender { handle, .. } => match id.parse::<SocketAddr>() {
+                        Ok(addr) => handle.set_peer_volume(addr, volume, muted).map_err(|e| e.to_string()),
+                        Err(_) => Err(format!("unknown device {id}")),
+                    },
+                    Session::Receiver { handle, .. } => {
+                        handle.set_volume(volume, muted);
+                        Ok(())
+                    }
+                    Session::Idle => Err("no live session".into()),
+                };
+                let _ = reply.send(r);
+            }
             Cmd::Delay(ms, reply) => {
                 let r = match &self.session {
                     Session::Sender { handle, .. } => {
@@ -307,6 +347,7 @@ impl Actor {
                 local_output: Some(crossfeed_audio::system::suggested_local_output()),
                 local_offset_ns: (r.local_offset_ms * 1e6) as i64,
                 local_gain: if r.mute { 0.0 } else { 1.0 },
+                local_volume: r.local_volume,
                 advertise: true,
                 code: None,
             },
@@ -329,24 +370,28 @@ impl Actor {
             test_outage: None,
             recovery: true,
             code: r.code,
+            volume: r.volume,
         })?;
         let sender_name = if r.sender_name.is_empty() { sender_addr.to_string() } else { r.sender_name };
         self.session = Session::Receiver { handle, sender_name, sender_addr };
         Ok(())
     }
 
-    fn devices_now(&self) -> Vec<LiveDevice> {
+    /// (sender's own speakers, receivers / this receiver).
+    fn devices_now(&self) -> (Option<LiveDevice>, Vec<LiveDevice>) {
         match &self.session {
-            Session::Idle => Vec::new(),
+            Session::Idle => (None, Vec::new()),
             Session::Sender { handle, local_offset_ms, .. } => {
-                let mut v = Vec::new();
-                if let Some(s) = handle.local_stats() {
-                    let mut d = from_stats("local", &format!("{} (this device)", handle.name), "local", &s);
+                let local = handle.local_stats().map(|s| {
+                    let mut d = from_stats("local", &handle.name, "local", &s);
                     d.offset_ms = *local_offset_ms;
-                    v.push(d);
-                }
+                    (d.volume, d.muted) = handle.local_volume().unwrap_or((1.0, false));
+                    d.spectrum = handle.local_spectrum().map(|b| b.to_vec()).unwrap_or_default();
+                    d
+                });
+                let mut v = Vec::new();
                 for p in handle.peers() {
-                    let mut d = LiveDevice { id: p.addr.to_string(), name: p.name.clone(), kind: "remote", state: "waitingClock", ..Default::default() };
+                    let mut d = LiveDevice { id: p.addr.to_string(), name: p.name.clone(), kind: "remote", state: "waitingClock", volume: 1.0, ..Default::default() };
                     if let Some(r) = p.report {
                         d.state = report_state(r.state);
                         d.sync_error_us = r.sync_error_us as f64;
@@ -360,18 +405,23 @@ impl Actor {
                         d.late_packets = r.late_packets;
                         d.missing_frames = r.missing_frames;
                         d.resyncs = r.resyncs as u64;
+                        d.volume = r.volume;
+                        d.muted = r.muted;
+                        d.spectrum = r.spectrum.to_vec();
                     }
                     v.push(d);
                 }
-                v
+                (local, v)
             }
             Session::Receiver { handle, .. } => {
-                let mut d = from_stats("self", &format!("{} (this device)", device_name()), "self", &handle.stats());
+                let mut d = from_stats("self", &device_name(), "self", &handle.stats());
                 let l = handle.loss_stats();
                 d.recovered = l.recovered;
                 d.gaps = l.abandoned;
                 d.offset_ms = handle.user_offset_ns() as f64 / 1e6;
-                vec![d]
+                (d.volume, d.muted) = handle.volume();
+                d.spectrum = handle.spectrum().to_vec();
+                (None, vec![d])
             }
         }
     }
@@ -383,7 +433,8 @@ impl Actor {
             }
         }
         let t = self.started.elapsed().as_secs_f64();
-        let devices = self.devices_now();
+        let (local, mut devices) = self.devices_now();
+        devices.extend(local);
         self.history.retain(|id, _| devices.iter().any(|d| &d.id == id));
         for d in devices {
             let h = self.history.entry(d.id).or_default();
@@ -398,14 +449,27 @@ impl Actor {
 
     fn status(&mut self) -> LiveStatus {
         let t = self.started.elapsed().as_secs_f64();
-        let mut devices = self.devices_now();
-        for d in &mut devices {
+        let (mut local, mut devices) = self.devices_now();
+        for d in devices.iter_mut().chain(local.iter_mut()) {
             if let Some(h) = self.history.get(&d.id) {
-                d.series = h.iter().map(|&(t, e, _)| (t, e)).collect();
-                d.max_error_us = h.iter().filter(|x| t - x.0 <= MAX_WINDOW_S && x.2).fold(0.0, |m, x| m.max(x.1.abs()));
+                // Per-callback estimates over Wi-Fi with noisy driver
+                // timestamps jitter by ±100 µs; show a 1 s average so the
+                // readout reflects real offsets rather than flickering.
+                let v: Vec<(f64, f64)> = h.iter().map(|&(t, e, _)| (t, e)).collect();
+                let smooth: Vec<(f64, f64)> = (0..v.len())
+                    .map(|i| {
+                        let w = &v[i.saturating_sub(3)..=i];
+                        (v[i].0, w.iter().map(|x| x.1).sum::<f64>() / w.len() as f64)
+                    })
+                    .collect();
+                if let Some(&(_, last)) = smooth.last() {
+                    d.sync_error_us = last;
+                }
+                d.max_error_us = smooth.iter().filter(|x| t - x.0 <= MAX_WINDOW_S).fold(0.0, |m, x| m.max(x.1.abs()));
+                d.series = smooth;
             }
         }
-        let mut s = LiveStatus { name: device_name(), uptime_s: t, devices, ..Default::default() };
+        let mut s = LiveStatus { name: device_name(), uptime_s: t, devices, local, ..Default::default() };
         match &self.session {
             Session::Idle => s.role = "idle",
             Session::Sender { handle, capture, .. } => {
@@ -417,6 +481,7 @@ impl Actor {
                 s.target_delay_ms = handle.target_delay_ns() as f64 / 1e6;
                 s.retransmits = handle.retransmits();
                 s.capture_peak_db = self.peak.map(|p| 20.0 * (p.max(1e-6) as f64).log10());
+                s.source_spectrum = Some(handle.source_spectrum().to_vec());
             }
             Session::Receiver { handle, sender_name, sender_addr } => {
                 s.role = "receiver";

@@ -6,6 +6,7 @@
   import { level, formatUs, SYNC_TOLERANCE_US, type Level } from "../lib/levels";
   import { t } from "../lib/i18n.svelte";
   import Readout from "./Readout.svelte";
+  import SpectrumBars from "./SpectrumBars.svelte";
 
   interface Props {
     devices: DeviceView[];
@@ -15,11 +16,16 @@
     /** This device is a receiver: the sender node is remote. */
     remoteSender?: boolean;
     showSender?: boolean;
+    /** Spectrum of the source (what everyone plays). */
+    senderSpectrum?: number[] | null;
+    /** Sender node can be selected (it holds this device's own speakers). */
+    senderKey?: string | null;
+    senderMuted?: boolean;
     emptyTitle: string;
     emptyHelp: string;
     onselect: (key: string) => void;
   }
-  let { devices, selected, stale, senderName, remoteSender = false, showSender = true, emptyTitle, emptyHelp, onselect }: Props = $props();
+  let { devices, selected, stale, senderName, remoteSender = false, showSender = true, senderSpectrum = null, senderKey = null, senderMuted = false, emptyTitle, emptyHelp, onselect }: Props = $props();
   let selIndex = $derived(devices.findIndex((d) => d.key === selected));
 
   let w = $state(800);
@@ -78,13 +84,27 @@
 
   <!-- Sender -->
   {#if showSender}
-  <div class="sender" style:left="{sx}px" style:top="{sy}px">
+  <svelte:element
+    this={senderKey ? "button" : "div"}
+    class="sender"
+    class:pick={!!senderKey}
+    class:sel={!!senderKey && selected === senderKey}
+    style:left="{sx}px"
+    style:top="{sy}px"
+    onclick={() => senderKey && onselect(senderKey)}
+    aria-pressed={senderKey ? selected === senderKey : undefined}
+    aria-label={senderKey ? `${t("stage.sender")} ${senderName}` : undefined}
+    role={senderKey ? undefined : "group"}
+  >
     <span class="sender-node" aria-hidden="true"></span>
     <span class="sender-label">
       <span class="micro">{t("stage.sender")}{remoteSender ? "" : " · " + t("live.thisDevice")}</span>
       <span class="sender-name">{senderName}</span>
+      {#if senderSpectrum}
+        <span class="sender-bars"><SpectrumBars bands={senderSpectrum} muted={senderMuted} width={96} height={18} label={t("live.sourceSpectrum")} /></span>
+      {/if}
     </span>
-  </div>
+  </svelte:element>
   {/if}
 
   {#if devices.length === 0}
@@ -117,6 +137,9 @@
             <span class="chip">{d.link}</span>
             <span class="state">{stateText(d)}</span>
           </span>
+          {#if d.spectrum}
+            <span class="rx-bars"><SpectrumBars bands={d.spectrum} muted={d.muted} width={132} height={16} label="{d.name} {t('live.spectrum')}" /></span>
+          {/if}
         </span>
         <span class="err">
           <Readout value={err.value} unit={err.unit} level={stale ? "normal" : lv} size="md" />
@@ -174,6 +197,13 @@
     align-items: center;
     gap: var(--ef-space-2);
   }
+  button.sender { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+  .sender.pick:hover .sender-node { filter: brightness(1.06); }
+  /* Selected sender: same yellow ring language as a selected receiver */
+  .sender.sel .sender-node { box-shadow: inset 0 0 0 6px var(--surface-base), inset 0 0 0 8px var(--action), 0 0 0 3px var(--surface-base), 0 0 0 6px var(--selected); }
+  .sender.pick:active .sender-node { transform: scale(var(--ef-scale-press)); }
+  .sender-bars { margin-top: 6px; display: block; }
+  .rx-bars { margin-top: 4px; display: block; line-height: 0; }
   .sender-node {
     width: 60px;
     height: 60px;
@@ -184,7 +214,7 @@
   }
   .sender-label {
     position: absolute;
-    top: calc(100% + 4px);
+    top: calc(100% + 10px);
     display: flex;
     flex-direction: column;
     align-items: center;

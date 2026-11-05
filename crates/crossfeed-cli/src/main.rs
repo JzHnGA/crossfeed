@@ -29,7 +29,7 @@ crossfeed <command> [options]
            [--burst-rate HZ] [--burst-ms MS] [--recovery]
                                             run the sync simulator
 
-Common: --seconds N (stop after N s), --mute (run silently, for tests)
+Common: --volume 0-100, --seconds N (stop after N s), --mute (run silently, for tests)
 
 Receivers pair with the 6-digit code `send` prints; all traffic after that
 is encrypted (SPAKE2 + ChaCha20-Poly1305).";

@@ -232,6 +232,11 @@ async fn live_set_offset(state: Live<'_>, id: String, ms: f64) -> Result<(), Str
 }
 
 #[tauri::command]
+async fn live_set_volume(state: Live<'_>, id: String, volume: f32, muted: bool) -> Result<(), String> {
+    blocking!(state, |s| s.set_volume(id, volume, muted))?
+}
+
+#[tauri::command]
 async fn live_set_delay(state: Live<'_>, ms: f64) -> Result<(), String> {
     blocking!(state, |s| s.set_delay(ms))?
 }
@@ -251,7 +256,8 @@ pub fn run() {
             live_stop,
             live_status,
             live_set_offset,
-            live_set_delay
+            live_set_delay,
+            live_set_volume
         ])
         .build(tauri::generate_context!())
         .expect("error while building Crossfeed")

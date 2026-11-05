@@ -30,6 +30,7 @@ pub mod rng;
 pub mod rt;
 pub mod sender;
 pub mod sim;
+pub mod spectrum;
 
 pub use clock::{ClockMap, ClockSample, ClockStats, ClockSync};
 pub use packet::{AudioPacket, Codec, Message};

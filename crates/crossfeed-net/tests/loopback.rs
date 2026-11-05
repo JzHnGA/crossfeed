@@ -19,6 +19,7 @@ fn receiver(port: u16, code: &str) -> Result<crossfeed_net::ReceiverHandle, cros
         test_outage: None,
         recovery: true,
         code: code.into(),
+        volume: 1.0,
     })
 }
 
@@ -38,6 +39,7 @@ fn pair_stream_and_control_over_loopback() {
             local_output: None,
             local_offset_ns: 0,
             local_gain: 0.0,
+            local_volume: 1.0,
             advertise: false,
             code: Some("246810".into()),
         },
@@ -76,6 +78,28 @@ fn pair_stream_and_control_over_loopback() {
         assert!(t.elapsed() < Duration::from_secs(2), "report does not show the new offset");
         std::thread::sleep(Duration::from_millis(50));
     }
+    sender.set_peer_volume(peer.addr, 0.5, true).unwrap();
+    let t = Instant::now();
+    loop {
+        let r = sender.peers()[0].report.unwrap();
+        if r.muted && (r.volume - 0.5).abs() < 1e-6 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(2), "remote volume not applied");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(rx.volume(), (0.5, true));
+    sender.set_peer_volume(peer.addr, 1.0, false).unwrap();
+    let t = Instant::now();
+    loop {
+        let r = sender.peers()[0].report.unwrap();
+        if r.spectrum.iter().any(|&b| b > 100) {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(3), "no spectrum in reports: {:?}", r.spectrum);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(sender.source_spectrum().iter().any(|&b| b > 100), "no source spectrum");
     drop(rx);
     let t = Instant::now();
     while !sender.peers().is_empty() {

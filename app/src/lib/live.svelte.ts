@@ -1,5 +1,5 @@
-// Live session store: polls the backend, remembers per-device offsets.
-import { liveApi, inApp, NotInTauriError, type LivePeer, type LiveStatus } from "./api";
+// Live session store: polls the backend, remembers per-device offset and volume.
+import { liveApi, inApp, NotInTauriError, type LiveDevice, type LivePeer, type LiveStatus } from "./api";
 
 export const live = $state({
   status: null as LiveStatus | null,
@@ -8,6 +8,7 @@ export const live = $state({
   busy: false,
   error: "" as string,
   notTauri: false,
+  /** Device id; "local" is the sender's own speakers (the sender node). */
   selected: null as string | null,
   tab: "send" as "send" | "receive",
   source: "system" as "system" | "tone",
@@ -17,15 +18,31 @@ export const live = $state({
 });
 
 const OFFSET_KEY = "crossfeed.offset.";
+const VOLUME_KEY = "crossfeed.volume.";
 export function savedOffset(name: string): number | null {
   const v = localStorage.getItem(OFFSET_KEY + name);
   return v === null ? null : Number(v);
+}
+export function savedVolume(name: string): { volume: number; muted: boolean } | null {
+  const v = localStorage.getItem(VOLUME_KEY + name);
+  if (v === null) return null;
+  const [vol, m] = v.split(",");
+  return { volume: Number(vol), muted: m === "1" };
 }
 function saveOffset(name: string, ms: number) {
   if (ms === 0) localStorage.removeItem(OFFSET_KEY + name);
   else localStorage.setItem(OFFSET_KEY + name, String(ms));
 }
-const bare = (n: string) => n.replace(" (this device)", "");
+function saveVolume(name: string, volume: number, muted: boolean) {
+  if (volume === 1 && !muted) localStorage.removeItem(VOLUME_KEY + name);
+  else localStorage.setItem(VOLUME_KEY + name, `${volume},${muted ? 1 : 0}`);
+}
+
+/** All devices in this session, the sender's own speakers first. */
+export function allDevices(s: LiveStatus | null): LiveDevice[] {
+  if (!s) return [];
+  return s.local ? [s.local, ...s.devices] : s.devices;
+}
 
 let timer: ReturnType<typeof setInterval> | undefined;
 let lastDelayEdit = 0;
@@ -43,14 +60,17 @@ async function poll() {
     const s = await liveApi.status();
     live.status = s;
     if (s.role === "sender" && Date.now() - lastDelayEdit > 1500) delaySync.apply(s.targetDelayMs);
-    // Re-apply each device's remembered trim the first time it shows up.
-    for (const d of s.devices) {
+    const all = allDevices(s);
+    // Re-apply each device's remembered trim and volume the first time it shows up.
+    for (const d of all) {
       if (restored.has(d.id)) continue;
       restored.add(d.id);
-      const saved = savedOffset(bare(d.name));
-      if (saved !== null && Math.abs(saved - d.offsetMs) > 0.05) liveApi.setOffset(d.id, saved).catch(fail);
+      const o = savedOffset(d.name);
+      if (o !== null && Math.abs(o - d.offsetMs) > 0.05) liveApi.setOffset(d.id, o).catch(fail);
+      const v = savedVolume(d.name);
+      if (v && (Math.abs(v.volume - d.volume) > 0.005 || v.muted !== d.muted)) liveApi.setVolume(d.id, v.volume, v.muted).catch(fail);
     }
-    if (!s.devices.some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? null;
+    if (!all.some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? s.local?.id ?? null;
   } catch (e) {
     fail(e);
     stopPolling();
@@ -63,7 +83,7 @@ export function startPolling() {
     return;
   }
   poll();
-  timer = setInterval(poll, 500);
+  timer = setInterval(poll, 300);
   if (live.peers.length === 0) scan();
 }
 
@@ -101,7 +121,7 @@ async function act(f: () => Promise<void>) {
 }
 
 export const startSend = (delayMs: number) =>
-  act(() => liveApi.startSender({ source: live.source, delayMs, localOffsetMs: 0 }));
+  act(() => liveApi.startSender({ source: live.source, delayMs, localOffsetMs: 0, localVolume: 1 }));
 
 export function join() {
   const addr = live.manualAddr.trim() || live.pick;
@@ -112,7 +132,7 @@ export function join() {
   const peer = live.peers.find((p) => p.addr === addr);
   const me = live.status?.name ?? "";
   return act(() =>
-    liveApi.startReceiver({ addr, code: live.code, senderName: peer?.name ?? addr, offsetMs: savedOffset(me) ?? 0 }),
+    liveApi.startReceiver({ addr, code: live.code, senderName: peer?.name ?? addr, offsetMs: savedOffset(me) ?? 0, volume: savedVolume(me)?.volume ?? 1 }),
   );
 }
 
@@ -124,11 +144,25 @@ function debounce(key: string, f: () => void) {
   pending.set(key, setTimeout(f, 120));
 }
 
+function find(id: string) {
+  return allDevices(live.status).find((x) => x.id === id);
+}
+
 export function setOffset(id: string, name: string, ms: number) {
-  saveOffset(bare(name), ms);
-  const d = live.status?.devices.find((x) => x.id === id);
+  saveOffset(name, ms);
+  const d = find(id);
   if (d) d.offsetMs = ms; // optimistic; the next poll confirms
   debounce("o" + id, () => liveApi.setOffset(id, ms).catch(fail));
+}
+
+export function setVolume(id: string, name: string, volume: number, muted: boolean) {
+  saveVolume(name, volume, muted);
+  const d = find(id);
+  if (d) {
+    d.volume = volume;
+    d.muted = muted;
+  }
+  debounce("v" + id, () => liveApi.setVolume(id, volume, muted).catch(fail));
 }
 
 export function setDelay(ms: number) {

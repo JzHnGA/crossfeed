@@ -17,6 +17,8 @@ use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ReceiverConfig, ReceiverStats, Sender};
 
 use crate::discovery::{Advert, Role};
+use crate::level::{level, Level};
+use crossfeed_core::spectrum::{Analyzer, Bands};
 use crate::secure::{answer_pairing, new_code, Opener, Sealer, MAX_PAIR_ATTEMPTS};
 use crate::{sock, Error};
 
@@ -30,6 +32,8 @@ pub struct SenderOptions {
     pub local_output: Option<Option<String>>,
     pub local_offset_ns: i64,
     pub local_gain: f32,
+    /// Volume of this machine's own in-sync copy, 0–1 (gain = volume²).
+    pub local_volume: f32,
     pub advertise: bool,
     /// Pairing code receivers must enter; `None` generates a random one.
     pub code: Option<String>,
@@ -70,13 +74,15 @@ struct Shared {
     session: u32,
     rate: u32,
     channels: u8,
+    /// Spectrum of the captured source.
+    source: Mutex<Analyzer>,
 }
 
 pub struct SenderHandle {
     shared: Arc<Shared>,
     socket: UdpSocket,
     threads: Vec<JoinHandle<()>>,
-    local: Option<(Arc<Mutex<NetSide>>, Output)>,
+    local: Option<(Arc<Mutex<NetSide>>, Output, Arc<Level>)>,
     _advert: Option<Advert>,
     pub session: u32,
     pub port: u16,
@@ -111,6 +117,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         session,
         rate,
         channels,
+        source: Mutex::new(Analyzer::new(rate)),
     });
 
     // Local playback: same scheduler, identity clock.
@@ -122,14 +129,12 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
             cfg.target_delay_ns = opts.target_delay_ns;
             cfg.user_offset_ns = opts.local_offset_ns;
             let (net, mut audio) = rt::split(cfg, true);
-            let gain = opts.local_gain;
+            let (lvl, mut writer) = level(device.sample_rate(), opts.local_volume, false, opts.local_gain);
             let out = device.start(Route::Stereo, move |buf, t| {
                 audio.render(buf, t);
-                if gain != 1.0 {
-                    buf.iter_mut().for_each(|x| *x *= gain);
-                }
+                writer.process(buf);
             })?;
-            Some((Arc::new(Mutex::new(net)), out))
+            Some((Arc::new(Mutex::new(net)), out, lvl))
         }
     };
 
@@ -241,7 +246,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     {
         let shared = shared.clone();
         let socket = socket.try_clone()?;
-        let local_net = local.as_ref().map(|(n, _)| n.clone());
+        let local_net = local.as_ref().map(|(n, _, _)| n.clone());
         threads.push(std::thread::Builder::new().name("cf-send-audio".into()).spawn(move || {
             let mut packer = Sender::new(session, rate, channels, Codec::PcmS16);
             let mut block = Vec::new();
@@ -254,6 +259,14 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                 };
                 packets.clear();
                 packer.push(&block, info.capture_ns, &mut packets);
+                {
+                    let mut a = shared.source.lock().unwrap();
+                    if channels == 2 {
+                        a.push_stereo(&block);
+                    } else {
+                        a.push(&block);
+                    }
+                }
                 for p in &packets {
                     Message::Audio(p.clone()).encode(&mut wire);
                     for (addr, peer) in shared.peers.lock().unwrap().iter().filter(|(_, p)| p.subscribed) {
@@ -320,16 +333,16 @@ impl SenderHandle {
 
     /// Device the sender's own in-sync copy plays on.
     pub fn local_output_name(&self) -> Option<&str> {
-        self.local.as_ref().map(|(_, o)| o.name.as_str())
+        self.local.as_ref().map(|(_, o, _)| o.name.as_str())
     }
 
     /// Stats of the sender's own speakers.
     pub fn local_stats(&self) -> Option<ReceiverStats> {
-        self.local.as_ref().map(|(n, _)| n.lock().unwrap().stats())
+        self.local.as_ref().map(|(n, _, _)| n.lock().unwrap().stats())
     }
 
     pub fn set_local_offset_ns(&self, ns: i64) {
-        if let Some((n, _)) = &self.local {
+        if let Some((n, _, _)) = &self.local {
             n.lock().unwrap().set_user_offset_ns(ns);
         }
     }
@@ -345,10 +358,41 @@ impl SenderHandle {
         Ok(())
     }
 
+    /// Set a receiver's volume remotely.
+    pub fn set_peer_volume(&self, addr: SocketAddr, volume: f32, muted: bool) -> Result<(), Error> {
+        let peers = self.shared.peers.lock().unwrap();
+        let peer = peers.get(&addr).ok_or("no such receiver")?;
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
+        Message::SetVolume { session: self.session, volume, muted }.encode(&mut out);
+        peer.sealer.seal(&out, &mut sealed);
+        self.socket.send_to(&sealed, addr)?;
+        Ok(())
+    }
+
+    pub fn set_local_volume(&self, volume: f32, muted: bool) {
+        if let Some((_, _, l)) = &self.local {
+            l.set(volume, muted);
+        }
+    }
+
+    pub fn local_volume(&self) -> Option<(f32, bool)> {
+        self.local.as_ref().map(|(_, _, l)| (l.volume(), l.muted()))
+    }
+
+    /// Spectrum of what this machine's own speakers play.
+    pub fn local_spectrum(&self) -> Option<Bands> {
+        self.local.as_ref().map(|(_, _, l)| l.bands())
+    }
+
+    /// Spectrum of the captured source.
+    pub fn source_spectrum(&self) -> Bands {
+        self.shared.source.lock().unwrap().bands()
+    }
+
     /// Change the shared delay for everyone (every device re-seeks once).
     pub fn set_target_delay_ns(&self, ns: i64) {
         self.shared.target_delay_ns.store(ns, Ordering::Relaxed);
-        if let Some((n, _)) = &self.local {
+        if let Some((n, _, _)) = &self.local {
             n.lock().unwrap().set_target_delay_ns(ns);
         }
         let (mut out, mut sealed) = (Vec::new(), Vec::new());
