@@ -12,6 +12,8 @@
 param(
     [string]$Sender = "",
     [string]$Output = "",
+    # Shared test pairing code: the Mac uses the same one (--code 246810).
+    [string]$Code = "246810",
     [switch]$Send,
     [int]$Seconds = 30
 )
@@ -67,19 +69,19 @@ Step "outputs" { & $exe outputs }
 Step "probe (default output timestamps)" { & $exe probe }
 Step "devices" { & $exe devices --wait 3 }
 
-$recvArgs = @("receive", "--seconds", "$Seconds", "--name", "$env:COMPUTERNAME")
+$recvArgs = @("receive", "--seconds", "$Seconds", "--name", "$env:COMPUTERNAME", "--code", $Code)
 if ($Sender -ne "") { $recvArgs += @("--sender", $Sender) }
 if ($Output -ne "") { $recvArgs += @("--output", $Output) }
-Step "receive for $Seconds s (start 'crossfeed send' on the Mac first)" { & $exe @recvArgs }
+Step "receive for $Seconds s (on the Mac first: crossfeed send --source tone --code $Code)" { & $exe @recvArgs }
 
 if ($Send) {
-    Read-Host "`nOn the Mac: press Ctrl-C to stop the sender. Then press Enter here; when this PC prints 'sending', run on the Mac: target/release/crossfeed receive --seconds 25"
+    Read-Host "`nOn the Mac: press Ctrl-C to stop the sender. Then press Enter here; when this PC prints 'sending', run on the Mac: target/release/crossfeed receive --code $Code --seconds 25"
     Step "send test tone for $Seconds s (run 'crossfeed receive' on the Mac now)" {
-        & $exe send --source tone --seconds $Seconds
+        & $exe send --source tone --seconds $Seconds --code $Code
     }
-    Read-Host "`nStart music on this PC (it plays into CABLE Input). Press Enter; when this PC prints 'sending', run on the Mac again: target/release/crossfeed receive --seconds 25"
+    Read-Host "`nStart music on this PC (it plays into CABLE Input). Press Enter; when this PC prints 'sending', run on the Mac again: target/release/crossfeed receive --code $Code --seconds 25"
     Step "send system audio for $Seconds s (play music on this PC)" {
-        & $exe send --source system --seconds $Seconds
+        & $exe send --source system --seconds $Seconds --code $Code
     }
 }
 

@@ -3,14 +3,15 @@ import { runSimulation, NotInTauriError, type SimResult } from "./api";
 export const DEVICE_COUNT = 3;
 
 export const session = $state({
+  mode: (localStorage.getItem("crossfeed.mode") === "sim" ? "sim" : "live") as "live" | "sim",
   result: null as SimResult | null,
   running: false,
   error: null as "notTauri" | "generic" | null,
   errorDetail: "",
-  targetDelayMs: 150,
+  targetDelayMs: 200,
   offsetsMs: Array.from({ length: DEVICE_COUNT }, () => 0) as number[],
   selected: null as number | null,
-  ran: { targetDelayMs: 150, offsetsMs: [] as number[] },
+  ran: { targetDelayMs: 200, offsetsMs: [] as number[] },
   seed: 1,
 });
 

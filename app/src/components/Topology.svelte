@@ -2,18 +2,25 @@
   // Session stage. Real connections only: sender → each receiver, drawn as
   // right-angle runs (industrial flow). A link's treatment is that receiver's
   // measured state: flowing when in sync, yellow near the limit, red beyond.
-  import type { SimDevice } from "../lib/api";
+  import type { DeviceView } from "../lib/view";
   import { level, formatUs, SYNC_TOLERANCE_US, type Level } from "../lib/levels";
   import { t } from "../lib/i18n.svelte";
   import Readout from "./Readout.svelte";
 
   interface Props {
-    devices: SimDevice[];
-    selected: number | null;
+    devices: DeviceView[];
+    selected: string | null;
     stale: boolean;
-    onselect: (index: number) => void;
+    senderName: string;
+    /** This device is a receiver: the sender node is remote. */
+    remoteSender?: boolean;
+    showSender?: boolean;
+    emptyTitle: string;
+    emptyHelp: string;
+    onselect: (key: string) => void;
   }
-  let { devices, selected, stale, onselect }: Props = $props();
+  let { devices, selected, stale, senderName, remoteSender = false, showSender = true, emptyTitle, emptyHelp, onselect }: Props = $props();
+  let selIndex = $derived(devices.findIndex((d) => d.key === selected));
 
   let w = $state(800);
   let h = $state(480);
@@ -25,7 +32,7 @@
   let jx = $derived(sx + (rx - sx) * 0.45);
   let ry = (i: number, n: number) => (h * (i + 1)) / (n + 1);
 
-  function devLevel(d: SimDevice): Level {
+  function devLevel(d: DeviceView): Level {
     return level(d.maxErrorUs, SYNC_TOLERANCE_US);
   }
 
@@ -34,22 +41,22 @@
     return `M${jx} ${sy} V${y} H${rx - NODE}`;
   }
 
-  function stateText(d: SimDevice): string {
+  function stateText(d: DeviceView): string {
     if (d.state !== "locked" && d.state !== "underrun") return t(`state.${d.state}` as const);
     const lv = devLevel(d);
     if (lv === "critical") return t("state.out");
     if (lv === "warn") return t("state.drifting");
-    return d.missingFrames > 0 ? `${t("state.locked")} · ${t("state.underrun")}` : t("state.locked");
+    return d.dropouts ? `${t("state.locked")} · ${t("state.underrun")}` : t("state.locked");
   }
 
   function onKey(e: KeyboardEvent, i: number) {
     const n = devices.length;
     if (e.key === "ArrowDown" || e.key === "ArrowRight") {
       e.preventDefault();
-      onselect((i + 1) % n);
+      onselect(devices[(i + 1) % n].key);
     } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
       e.preventDefault();
-      onselect((i - 1 + n) % n);
+      onselect(devices[(i - 1 + n) % n].key);
     }
   }
 </script>
@@ -57,48 +64,50 @@
 <div class="stage" bind:clientWidth={w} bind:clientHeight={h}>
   <svg width={w} height={h} aria-hidden="true">
     {#if devices.length}<path d="M{sx + 30} {sy} H{jx}" class="link trunk" />{/if}
-    {#each devices as d, i (d.index)}
+    {#each devices as d, i (d.key)}
       {@const lv = devLevel(d)}
       <path d={linkPath(i, devices.length)} class="link base" />
       <path
         d={linkPath(i, devices.length)}
         class="link {stale ? 'stale' : lv}"
         class:flow={!stale && lv === "normal"}
-        class:sel={selected === i}
+        class:sel={selected === d.key}
       />
     {/each}
   </svg>
 
   <!-- Sender -->
+  {#if showSender}
   <div class="sender" style:left="{sx}px" style:top="{sy}px">
     <span class="sender-node" aria-hidden="true"></span>
     <span class="sender-label">
-      <span class="micro">{t("stage.sender")}</span>
-      <span class="sender-name">this-mac</span>
+      <span class="micro">{t("stage.sender")}{remoteSender ? "" : " · " + t("live.thisDevice")}</span>
+      <span class="sender-name">{senderName}</span>
     </span>
   </div>
+  {/if}
 
   {#if devices.length === 0}
     <div class="empty" style:left="{rx - NODE}px">
-      <p class="empty-title">{t("stage.empty")}</p>
-      <p class="empty-help">{t("stage.emptyHelp")}</p>
+      <p class="empty-title">{emptyTitle}</p>
+      <p class="empty-help">{emptyHelp}</p>
     </div>
   {/if}
 
   <div class="receivers" role="radiogroup" aria-label={t("device.title")}>
-    {#each devices as d, i (d.index)}
+    {#each devices as d, i (d.key)}
       {@const lv = devLevel(d)}
-      {@const err = formatUs(d.meanErrorUs, true)}
+      {@const err = formatUs(d.errorUs, true)}
       <button
         class="rx {lv}"
-        class:sel={selected === i}
+        class:sel={selected === d.key}
         class:stale
         style:left="{rx - NODE}px"
         style:top="{ry(i, devices.length)}px"
         role="radio"
-        aria-checked={selected === i}
-        tabindex={selected === i || (selected === null && i === 0) ? 0 : -1}
-        onclick={() => onselect(i)}
+        aria-checked={selected === d.key}
+        tabindex={selected === d.key || (selIndex < 0 && i === 0) ? 0 : -1}
+        onclick={() => onselect(d.key)}
         onkeydown={(e) => onKey(e, i)}
       >
         <span class="node num">{String(i + 1).padStart(2, "0")}</span>
@@ -116,8 +125,8 @@
     {/each}
   </div>
 
-  {#if selected !== null}
-    <span class="ghost num" aria-hidden="true">{String(selected + 1).padStart(2, "0")}</span>
+  {#if selIndex >= 0}
+    <span class="ghost num" aria-hidden="true">{String(selIndex + 1).padStart(2, "0")}</span>
   {/if}
 </div>
 
@@ -275,6 +284,8 @@
   }
 
   @media (max-width: 640px) {
+    /* No room beside the branch lines; the relay and diagnostics name it. */
+    .sender-label { display: none; }
     .rx { min-width: 0; }
     .err { display: none; }
     .ghost { font-size: 120px; }

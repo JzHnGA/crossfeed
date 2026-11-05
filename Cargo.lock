@@ -536,7 +536,9 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 name = "crossfeed-app"
 version = "0.1.0"
 dependencies = [
+ "crossfeed-audio",
  "crossfeed-core",
+ "crossfeed-net",
  "serde",
  "serde_json",
  "tauri",

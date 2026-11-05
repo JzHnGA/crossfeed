@@ -1,133 +1,220 @@
 <script lang="ts">
   // Main page. Family: industrial flow (E) with a data-brief band (F) docked
-  // under the stage. Anchor: the topology. Signature: every row's spectrogram
-  // shares one time axis, so the device that is out of sync is visibly
-  // displaced from the stack, and its link on the stage turns the same colour.
+  // under the stage. Anchor: the topology. Two modes share the layout:
+  // Live (real devices, engine estimates) and Simulation (ground truth).
+  import { onMount } from "svelte";
   import Topology from "../components/Topology.svelte";
   import DiagnosticsBand from "../components/DiagnosticsBand.svelte";
   import OffsetControl from "../components/OffsetControl.svelte";
   import Readout from "../components/Readout.svelte";
+  import RelayLive from "../components/RelayLive.svelte";
   import { session, simulate, isStale } from "../lib/session.svelte";
+  import { live, startPolling, stopPolling, setOffset as setLiveOffset } from "../lib/live.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
   import { level, formatUs, SYNC_TOLERANCE_US } from "../lib/levels";
+  import { fromSim, fromLive, type DeviceView } from "../lib/view";
 
-  let devices = $derived(session.result?.devices ?? []);
-  let stale = $derived(isStale());
-  let sel = $derived(session.selected !== null ? devices[session.selected] : undefined);
+  let isLive = $derived(session.mode === "live");
+  $effect(() => {
+    localStorage.setItem("crossfeed.mode", session.mode);
+    if (isLive) startPolling();
+    else stopPolling();
+  });
+  onMount(() => () => stopPolling());
+
+  // ── Simulation ──
+  let simDevices = $derived(session.result?.devices ?? []);
+  let stale = $derived(!isLive && isStale());
   let worst = $derived(session.result ? formatUs(session.result.worstPairUs) : null);
   let worstLevel = $derived(session.result && !stale ? level(session.result.worstPairUs, SYNC_TOLERANCE_US) : "normal");
-  let selErr = $derived(sel ? formatUs(sel.meanErrorUs, true) : null);
-  let selMax = $derived(sel ? formatUs(sel.maxErrorUs) : null);
-  let selLevel = $derived(sel && !stale ? level(sel.maxErrorUs, SYNC_TOLERANCE_US) : "normal");
-  let selOffsetChanged = $derived(
-    session.selected !== null && session.result !== null && session.offsetsMs[session.selected] !== session.ran.offsetsMs[session.selected]
+
+  // ── Shared view ──
+  let status = $derived(live.status);
+  let views: DeviceView[] = $derived(
+    isLive
+      ? (status?.devices ?? []).map((d, i) => fromLive(d, i, status!, t("live.thisDevice")))
+      : simDevices.map(fromSim),
   );
-  const select = (i: number) => (session.selected = i);
+  let selectedKey = $derived(isLive ? live.selected : session.selected !== null ? String(session.selected) : null);
+  function select(k: string) {
+    if (isLive) live.selected = k;
+    else session.selected = Number(k);
+  }
+  let sel = $derived(views.find((v) => v.key === selectedKey));
+  let selIdx = $derived(views.findIndex((v) => v.key === selectedKey));
+  let simSel = $derived(!isLive && session.selected !== null ? simDevices[session.selected] : undefined);
+  let liveSel = $derived(isLive ? status?.devices.find((d) => d.id === selectedKey) : undefined);
+
+  let senderName = $derived(
+    !isLive ? t("live.simSender") : status?.role === "receiver" ? (status.senderName ?? "") : (status?.name ?? ""),
+  );
+  let emptyTitle = $derived(isLive ? t("live.idleTitle") : t("stage.empty"));
+  let emptyHelp = $derived(isLive ? t("live.idleHelp") : t("stage.emptyHelp"));
+  let bandSubtitle = $derived(
+    isLive
+      ? status?.role === "sender"
+        ? `${t("relay.target")} ${status.targetDelayMs} ms · ±${SYNC_TOLERANCE_US} µs`
+        : status?.role === "receiver"
+          ? `${t("live.receivingFrom")} ${status.senderName} · ±${SYNC_TOLERANCE_US} µs`
+          : ""
+      : session.result
+        ? `${session.result.durationS} s · ${t("diag.warmup")} ${session.result.warmupS} s · ±${SYNC_TOLERANCE_US} µs`
+        : "",
+  );
+
+  let selErr = $derived(sel ? formatUs(sel.errorUs, true) : null);
+  let selMax = $derived(sel ? formatUs(sel.maxErrorUs) : null);
+  let selLevel = $derived(
+    sel && !stale && sel.state !== "waitingClock" && sel.state !== "waitingStream" ? level(sel.maxErrorUs, SYNC_TOLERANCE_US) : "normal",
+  );
+  let selOffset = $derived(isLive ? (liveSel?.offsetMs ?? 0) : session.selected !== null ? session.offsetsMs[session.selected] : 0);
+  let selOffsetChanged = $derived(
+    !isLive && session.selected !== null && session.result !== null && session.offsetsMs[session.selected] !== session.ran.offsetsMs[session.selected],
+  );
+  function changeOffset(ms: number) {
+    if (isLive) {
+      if (liveSel) setLiveOffset(liveSel.id, liveSel.name, ms);
+    } else if (session.selected !== null) session.offsetsMs[session.selected] = ms;
+  }
 </script>
 
 <div class="session">
   <!-- ── Relay rail ── -->
   <aside class="rail" aria-label={t("relay.title")}>
-    <h2 class="crumb">{crumb("relay.title")}</h2>
-
-    <div class="mode">
-      <span class="tag">{t("mode.simulation")}</span>
-      <p>{t("mode.simulationNote")}</p>
+    <div class="modes" role="tablist" aria-label={t("mode.label")}>
+      <button role="tab" aria-selected={isLive} class:on={isLive} onclick={() => (session.mode = "live")}>{t("mode.live")}</button>
+      <button role="tab" aria-selected={!isLive} class:on={!isLive} onclick={() => (session.mode = "sim")}>{t("mode.simulation")}</button>
     </div>
 
-    <div class="field">
-      <span class="label">{t("relay.source")}</span>
-      <span class="locked-row">
-        <svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true"><rect x="1" y="6" width="10" height="7" fill="currentColor" /><path d="M3 6V4a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.6" /></svg>
-        {t("relay.sourceLocked")}
-      </span>
-    </div>
+    {#if isLive}
+      <RelayLive />
+    {:else}
+      <h2 class="crumb">{crumb("relay.title")}</h2>
+      <div class="mode">
+        <span class="tag">{t("mode.simulation")}</span>
+        <p>{t("mode.simulationNote")}</p>
+      </div>
 
-    <div class="field">
-      <label class="label" for="target">{t("relay.target")}</label>
-      <Readout value={String(session.targetDelayMs)} unit="ms" size="lg" />
-      <input id="target" type="range" min="40" max="400" step="10" bind:value={session.targetDelayMs} />
-      <span class="ends"><span>{t("relay.tight")}</span><span>{t("relay.stable")}</span></span>
-      <p class="help">{t("relay.targetHelp")}</p>
-    </div>
+      <div class="field">
+        <label class="label" for="target">{t("relay.target")}</label>
+        <Readout value={String(session.targetDelayMs)} unit="ms" size="lg" />
+        <input id="target" type="range" min="40" max="400" step="10" bind:value={session.targetDelayMs} />
+        <span class="ends"><span>{t("relay.tight")}</span><span>{t("relay.stable")}</span></span>
+        <p class="help">{t("relay.targetHelp")}</p>
+      </div>
 
-    <dl class="kv">
-      <dt>{t("relay.tolerance")}</dt>
-      <dd class="num">±{SYNC_TOLERANCE_US} µs</dd>
-      {#if session.result && worst}
-        <dt>{t("relay.worstPair")}</dt>
-        <dd><Readout value={worst.value} unit={worst.unit} level={worstLevel} size="sm" /></dd>
-        <dt>{t("relay.seconds")}</dt>
-        <dd class="num">{session.result.durationS} s · {(session.result.elapsedMs / 1000).toFixed(1)} s CPU</dd>
+      <dl class="kv">
+        <dt>{t("relay.tolerance")}</dt>
+        <dd class="num">±{SYNC_TOLERANCE_US} µs</dd>
+        {#if session.result && worst}
+          <dt>{t("relay.worstPair")}</dt>
+          <dd><Readout value={worst.value} unit={worst.unit} level={worstLevel} size="sm" /></dd>
+          <dt>{t("relay.seconds")}</dt>
+          <dd class="num">{session.result.durationS} s · {(session.result.elapsedMs / 1000).toFixed(1)} s CPU</dd>
+        {/if}
+      </dl>
+
+      {#if session.error}
+        <p class="error" role="alert">
+          <strong>{t("error.generic")}</strong>
+          {session.error === "notTauri" ? t("error.notTauri") : session.errorDetail}
+        </p>
       {/if}
-    </dl>
 
-    {#if session.error}
-      <p class="error" role="alert">
-        <strong>{t("error.generic")}</strong>
-        {session.error === "notTauri" ? t("error.notTauri") : session.errorDetail}
-      </p>
+      <button class="primary" onclick={simulate} disabled={session.running} aria-busy={session.running}>
+        <span class="icon" aria-hidden="true">{#if session.running}<span class="spin"></span>{:else}▶{/if}</span>
+        {session.running ? t("relay.running") : session.result ? t("relay.rerun") : t("relay.run")}
+      </button>
     {/if}
-
-    <button class="primary" onclick={simulate} disabled={session.running} aria-busy={session.running}>
-      <span class="icon" aria-hidden="true">{#if session.running}<span class="spin"></span>{:else}▶{/if}</span>
-      {session.running ? t("relay.running") : session.result ? t("relay.rerun") : t("relay.run")}
-    </button>
   </aside>
 
   <!-- ── Stage ── -->
   <section class="stage" aria-label={t("nav.session")}>
-    <Topology {devices} selected={session.selected} {stale} onselect={select} />
+    <Topology
+      devices={views}
+      selected={selectedKey}
+      {stale}
+      {senderName}
+      remoteSender={isLive && status?.role === "receiver"}
+      showSender={!isLive || (status?.role ?? "idle") !== "idle"}
+      {emptyTitle}
+      {emptyHelp}
+      onselect={select}
+    />
   </section>
 
   <!-- ── Diagnostics band: spans under stage and detail ── -->
   <div class="diag">
-    <DiagnosticsBand result={session.result} selected={session.selected} {stale} onselect={select} />
+    <DiagnosticsBand
+      devices={views}
+      snapshot={isLive ? null : (session.result?.snapshot ?? null)}
+      durationS={session.result?.durationS ?? 30}
+      warmupS={session.result?.warmupS ?? 0}
+      live={isLive}
+      subtitle={bandSubtitle}
+      selected={selectedKey}
+      {stale}
+      onselect={select}
+    />
   </div>
 
-  <!-- ── Selected receiver ── -->
+  <!-- ── Selected device ── -->
   <aside class="detail" aria-label={t("device.title")}>
-    {#if sel && session.selected !== null}
-      <h2 class="crumb">{crumb("device.title")} <span class="idx num">{String(session.selected + 1).padStart(2, "0")}</span></h2>
+    {#if sel}
+      <h2 class="crumb">{crumb("device.title")} <span class="idx num">{String(selIdx + 1).padStart(2, "0")}</span></h2>
       <p class="dev-name mono">{sel.name}</p>
 
       <section class="block">
         <h3 class="label">{t("device.offset")}</h3>
-        <OffsetControl
-          value={session.offsetsMs[session.selected]}
-          onchange={(ms) => {
-            if (session.selected !== null) session.offsetsMs[session.selected] = ms;
-          }}
-        />
-        <p class="help">{t("device.offsetHelp")}</p>
+        <OffsetControl value={selOffset} onchange={changeOffset} />
+        <p class="help">{isLive ? t("device.offsetHelpLive") : t("device.offsetHelp")}</p>
       </section>
 
       <section class="block">
-        <h3 class="label">{t("device.error")}</h3>
+        <h3 class="label">{isLive ? t("device.errorLive") : t("device.error")}</h3>
         {#if selErr && selMax}
           <div class="err-row">
             <Readout value={selErr.value} unit={selErr.unit} level={selLevel} size="hero" label={t("device.error")} />
-            <span class="err-max">{t("diag.max")} <span class="num">{selMax.value} {selMax.unit}</span></span>
+            <span class="err-max">{isLive ? t("diag.max10") : t("diag.max")} <span class="num">{selMax.value} {selMax.unit}</span></span>
           </div>
         {/if}
         {#if selOffsetChanged || stale}
           <p class="stale-note">↻ {t("device.rerunHint")}</p>
         {:else}
-          <p class="help">{t("device.errorHelp")}</p>
+          <p class="help">{isLive ? t("live.estimateNote") : t("device.errorHelp")}</p>
         {/if}
       </section>
 
-      <dl class="kv">
-        <dt>{t("device.link")}</dt><dd>{sel.link}</dd>
-        <dt>{t("device.output")}</dt><dd class="num">{(sel.outputRate / 1000).toFixed(1)} kHz</dd>
-        <dt>{t("device.reportedLatency")}</dt><dd class="num">{sel.reportedLatencyMs.toFixed(1)} ms</dd>
-        <dt>{t("diag.drift")}</dt><dd class="num">{sel.trueDriftPpm.toFixed(1)} ppm · {t("diag.driftEst")} {sel.estimatedDriftPpm.toFixed(1)}</dd>
-        <dt>{t("diag.clockJitter")}</dt><dd class="num">{sel.clockJitterUs.toFixed(0)} µs</dd>
-        <dt>{t("diag.rtt")}</dt><dd class="num">{sel.rttMinMs.toFixed(2)} ms</dd>
-        <dt>{t("diag.buffer")}</dt><dd class="num">{sel.bufferMs.toFixed(0)} ms</dd>
-        <dt>{t("diag.loss")}</dt><dd class="num">{sel.missingFrames.toLocaleString()}</dd>
-        <dt>{t("diag.resyncs")}</dt><dd class="num">{sel.resyncs}</dd>
-      </dl>
+      {#if simSel}
+        <dl class="kv">
+          <dt>{t("device.link")}</dt><dd>{simSel.link}</dd>
+          <dt>{t("device.output")}</dt><dd class="num">{(simSel.outputRate / 1000).toFixed(1)} kHz</dd>
+          <dt>{t("device.reportedLatency")}</dt><dd class="num">{simSel.reportedLatencyMs.toFixed(1)} ms</dd>
+          <dt>{t("diag.drift")}</dt><dd class="num">{simSel.trueDriftPpm.toFixed(1)} ppm · {t("diag.driftEst")} {simSel.estimatedDriftPpm.toFixed(1)}</dd>
+          <dt>{t("diag.clockJitter")}</dt><dd class="num">{simSel.clockJitterUs.toFixed(0)} µs</dd>
+          <dt>{t("diag.rtt")}</dt><dd class="num">{simSel.rttMinMs.toFixed(2)} ms</dd>
+          <dt>{t("diag.buffer")}</dt><dd class="num">{simSel.bufferMs.toFixed(0)} ms</dd>
+          <dt>{t("diag.loss")}</dt><dd class="num">{simSel.missingFrames.toLocaleString()}</dd>
+          <dt>{t("diag.resyncs")}</dt><dd class="num">{simSel.resyncs}</dd>
+        </dl>
+      {:else if liveSel}
+        <dl class="kv">
+          <dt>{t("device.state")}</dt><dd>{t(`state.${liveSel.state}` as const)}</dd>
+          {#if liveSel.kind !== "local"}
+            <dt>{t("diag.drift")}</dt><dd class="num">{liveSel.driftPpm.toFixed(2)} ppm</dd>
+            <dt>{t("diag.clockJitter")}</dt><dd class="num">{liveSel.clockJitterUs.toFixed(0)} µs</dd>
+            <dt>{t("diag.rtt")}</dt><dd class="num">{liveSel.rttMs.toFixed(2)} ms</dd>
+          {/if}
+          <dt>{t("diag.buffer")}</dt><dd class="num">{liveSel.bufferMs.toFixed(0)} ms</dd>
+          {#if liveSel.kind !== "local"}
+            <dt>{t("live.recovered")}</dt><dd class="num">{liveSel.recovered}</dd>
+            <dt>{t("live.gaps")}</dt><dd class="num">{liveSel.gaps}</dd>
+            <dt>{t("live.late")}</dt><dd class="num">{liveSel.latePackets}</dd>
+          {/if}
+          <dt>{t("diag.loss")}</dt><dd class="num">{liveSel.missingFrames.toLocaleString()}</dd>
+          <dt>{t("diag.resyncs")}</dt><dd class="num">{liveSel.resyncs}</dd>
+        </dl>
+      {/if}
     {:else}
       <h2 class="crumb">{crumb("device.title")}</h2>
       <p class="help">{t("device.none")}</p>
@@ -161,6 +248,10 @@
   .diag > :global(.band) { flex: 1; min-width: 0; }
 
   h2.crumb { margin: 0; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); margin: calc(-1 * var(--ef-space-2)) 0 0; }
+  .modes button { position: relative; height: 34px; border: 0; background: none; color: var(--text-muted); font-size: var(--ef-fs-caption); font-weight: var(--ef-fw-medium); letter-spacing: var(--ef-tracking-label); text-transform: uppercase; cursor: pointer; }
+  .modes button.on { color: var(--text-strong); }
+  .modes button.on::after { content: ""; position: absolute; left: 20%; right: 20%; bottom: -1px; height: var(--ef-accent-bar); background: var(--selected); }
   .idx { color: var(--text-strong); margin-left: 4px; }
   .dev-name { margin: -16px 0 0; font-size: var(--ef-fs-title); color: var(--text-strong); word-break: break-all; }
 
@@ -188,16 +279,6 @@
     letter-spacing: var(--ef-tracking-label);
     text-transform: uppercase;
     color: var(--text);
-  }
-  .locked-row {
-    display: flex;
-    gap: var(--ef-space-2);
-    align-items: center;
-    padding: var(--ef-space-2) var(--ef-space-3);
-    background: var(--surface-base);
-    color: var(--text-muted);
-    font-size: var(--ef-fs-caption);
-    border-radius: var(--ef-radius-panel);
   }
 
   .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px var(--ef-space-4); margin: 0; font-size: var(--ef-fs-caption); }

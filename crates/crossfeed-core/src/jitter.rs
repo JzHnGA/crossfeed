@@ -14,6 +14,8 @@ pub struct JitterBuffer {
     tags: Vec<u64>,
     /// One past the newest frame ever inserted.
     end: Option<u64>,
+    /// Oldest frame inserted since the last clear.
+    start: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +35,7 @@ impl JitterBuffer {
             data: vec![0.0; cap * channels],
             tags: vec![EMPTY; cap],
             end: None,
+            start: None,
         }
     }
 
@@ -48,9 +51,14 @@ impl JitterBuffer {
         self.end
     }
 
+    pub fn start(&self) -> Option<u64> {
+        self.start
+    }
+
     pub fn clear(&mut self) {
         self.tags.fill(EMPTY);
         self.end = None;
+        self.start = None;
     }
 
     /// Store interleaved `samples` starting at stream frame `first`.
@@ -71,6 +79,7 @@ impl JitterBuffer {
         }
         let new_end = first + frames as u64;
         self.end = Some(self.end.map_or(new_end, |e| e.max(new_end)));
+        self.start = Some(self.start.map_or(first, |s| s.min(first)));
         Insert::Stored
     }
 

@@ -1,11 +1,15 @@
 //! Tauri shell for Crossfeed (macOS, Windows, iOS).
 //!
-//! Until the network and capture layers land, the UI is driven by the
-//! engine's simulator: every number shown is a real measurement of the real
-//! scheduler running against simulated clocks and networks.
+//! Two modes: **Live** drives real sessions through [`live::LiveService`];
+//! **Simulation** runs the engine against simulated clocks and networks,
+//! where ground truth is known.
+
+pub mod live;
 
 use crossfeed_core::sim::{self, DeviceConfig, NetConfig, SimConfig};
 use crossfeed_core::SyncState;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -183,10 +187,78 @@ pub fn simulate(input: SimInput) -> SimOutput {
     SimOutput { devices, worst_pair_us, snapshot, duration_s: cfg.duration_s, warmup_s: cfg.warmup_s, elapsed_ms }
 }
 
+#[tauri::command]
+async fn live_devices() -> Result<Vec<live::Peer>, String> {
+    tauri::async_runtime::spawn_blocking(live::devices).await.map_err(|e| e.to_string())?
+}
+
+macro_rules! blocking {
+    ($state:expr, |$svc:ident| $body:expr) => {{
+        let svc: Arc<live::LiveService> = $state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let $svc = &svc;
+            $body
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }};
+}
+
+type Live<'a> = tauri::State<'a, Arc<live::LiveService>>;
+
+#[tauri::command]
+async fn live_start_sender(state: Live<'_>, request: live::SendRequest) -> Result<(), String> {
+    blocking!(state, |s| s.start_sender(request))?
+}
+
+#[tauri::command]
+async fn live_start_receiver(state: Live<'_>, request: live::ReceiveRequest) -> Result<(), String> {
+    blocking!(state, |s| s.start_receiver(request))?
+}
+
+#[tauri::command]
+async fn live_stop(state: Live<'_>) -> Result<(), String> {
+    blocking!(state, |s| s.stop())
+}
+
+#[tauri::command]
+async fn live_status(state: Live<'_>) -> Result<live::LiveStatus, String> {
+    blocking!(state, |s| s.status())
+}
+
+#[tauri::command]
+async fn live_set_offset(state: Live<'_>, id: String, ms: f64) -> Result<(), String> {
+    blocking!(state, |s| s.set_offset(id, ms))?
+}
+
+#[tauri::command]
+async fn live_set_delay(state: Live<'_>, ms: f64) -> Result<(), String> {
+    blocking!(state, |s| s.set_delay(ms))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let service = Arc::new(live::LiveService::new());
+    let on_exit = service.clone();
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_info, run_simulation])
-        .run(tauri::generate_context!())
-        .expect("error while running Crossfeed");
+        .manage(service)
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            run_simulation,
+            live_devices,
+            live_start_sender,
+            live_start_receiver,
+            live_stop,
+            live_status,
+            live_set_offset,
+            live_set_delay
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Crossfeed")
+        .run(move |_, event| {
+            // Release the capture tap so the Mac's own audio is unmuted.
+            if let tauri::RunEvent::Exit = event {
+                on_exit.stop();
+            }
+        });
 }

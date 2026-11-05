@@ -359,7 +359,11 @@ impl Scheduler {
             Some(p) => (p - s0).abs() > resync_frames,
         };
         if needs_seek {
-            if s1 + HALF_TAPS as f64 > end {
+            let start = self.jb.start().unwrap_or(0) as f64;
+            // Wait (silently) both for audio that has not arrived yet and,
+            // right after joining, for the schedule to reach the first
+            // frame we hold, rather than playing — and counting — a gap.
+            if s1 + HALF_TAPS as f64 > end || s0 < start + HALF_TAPS as f64 {
                 self.stats.state = SyncState::Buffering;
                 self.stats.buffer_ms = (end - s0) / rate * 1e3;
                 return;

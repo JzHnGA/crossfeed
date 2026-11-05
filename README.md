@@ -4,10 +4,10 @@ Synchronised multi-device audio relay for macOS, Windows and iOS: play what one
 device is playing on any number of others, sample-aligned, with manual control
 over each device's timing.
 
-> **Status: milestone 2 of 6.** Real devices stream and play in sync from the
-> `crossfeed` CLI (macOS + Windows). The desktop app still shows the simulator;
-> wiring it to live sessions is milestone 3. Milestone-2 traffic is
-> **unencrypted and unauthenticated** — use it on a trusted LAN only.
+> **Status: milestone 3 of 6.** The desktop app runs live sessions (send or
+> receive, pairing code, live topology and diagnostics, per-device offsets
+> remembered by name) and keeps the simulator as a second mode. Receivers pair
+> with a 6-digit code; all traffic after pairing is encrypted.
 
 ## Layout
 
@@ -40,7 +40,12 @@ docs/design             The UI style guide this app follows
    (default 200 ms) is ~50× a LAN round trip, so packets are re-requested
    until they arrive or their play time passes. Outages shorter than the
    delay are fully recovered; longer ones are partly recovered.
-5. **Manual offset** — per-device trim in 0.1 ms steps cancels latency a device
+5. **Pairing and encryption** — the sender shows a 6-digit code; a receiver
+   proves it knows it with SPAKE2 (no offline guessing from captured traffic,
+   one online guess per handshake, 10 handshakes per IP per minute). HKDF
+   derives one ChaCha20-Poly1305 key per direction; every datagram carries a
+   64-bit counter nonce and is checked against a 1024-entry replay window.
+6. **Manual offset** — per-device trim in 0.1 ms steps cancels latency a device
    does not report (Bluetooth, AV receivers). Mic calibration comes in milestone 5.
 
 ## Measured accuracy (simulator)
@@ -101,10 +106,10 @@ cargo build --release -p crossfeed-cli
 B=target/release/crossfeed
 
 $B doctor                       # can this machine send? (VB-Cable on Windows)
-$B send                         # capture system audio, stream it, play locally in sync
+$B send                         # capture system audio, stream it, play locally in sync; prints a pairing code
 $B send --source tone           # test signal instead of system audio
 $B devices                      # who is on the network
-$B receive                      # join the only sender (or --sender NAME / IP:PORT)
+$B receive --code 123456        # join the only sender (or --sender NAME / IP:PORT)
 $B receive --offset -4.2        # manual trim in ms (positive = later)
 $B receive --test-outage-ms 150 # simulate Wi-Fi outages to see recovery work
 $B measure                      # silent end-to-end sync test (macOS)
@@ -125,6 +130,16 @@ scheduler with its own clock, so it stays in sync with every receiver.
 writes `crossfeed-windows-test.txt`. CI builds and tests on macOS and Windows
 and uploads the CLI as an artifact.
 
+## The app
+
+**Live** mode (default): *Send* captures this device's audio, shows a pairing
+code and plays in sync locally; *Receive* lists senders found on the network
+(or takes an address) and joins with the code. The stage shows every paired
+device; the diagnostics band shows each one's sync error over the last 60 s
+— the engine's own estimate, labelled as such. Offsets apply immediately,
+reach remote receivers over the encrypted channel, and are remembered per
+device name. **Simulation** mode keeps the ground-truth spectrogram view.
+
 ## Running the app
 
 ```sh
@@ -141,7 +156,7 @@ Requires Rust 1.80+, Node 20+, Xcode (macOS/iOS). macOS senders need 14.2+
 
 1. ~~Sync engine + simulator~~ ✔
 2. ~~Capture (macOS process tap, Windows WASAPI loopback), playback, UDP transport, mDNS discovery~~ ✔
-3. Desktop app wired to real sessions
+3. ~~Desktop app wired to real sessions, pairing + encryption~~ ✔
 4. iOS receiver (background audio, local-network permission)
 5. Microphone auto-calibration
 6. Hardening, signing, installers, CI on Windows

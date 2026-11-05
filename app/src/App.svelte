@@ -3,6 +3,7 @@
   import Session from "./screens/Session.svelte";
   import { t, crumb, i18n, setLocale } from "./lib/i18n.svelte";
   import { appInfo, type AppInfo } from "./lib/api";
+  import { session } from "./lib/session.svelte";
 
   type Screen = "session";
   type Theme = "system" | "dark" | "light";
@@ -25,10 +26,9 @@
     info = await appInfo().catch(() => null);
   });
 
-  const tabs: { id: Screen | "calibration" | "pairing"; key: "nav.session" | "nav.calibration" | "nav.pairing"; locked?: boolean }[] = [
+  const tabs: { id: Screen | "calibration"; key: "nav.session" | "nav.calibration"; locked?: boolean }[] = [
     { id: "session", key: "nav.session" },
     { id: "calibration", key: "nav.calibration", locked: true },
-    { id: "pairing", key: "nav.pairing", locked: true },
   ];
 
   function go(id: (typeof tabs)[number]["id"], locked?: boolean) {
@@ -100,7 +100,7 @@
       <span class="mono">v{info.version}</span>
       <span class="mono">{info.os}/{info.arch}</span>
     {/if}
-    <span class="micro">{t("mode.simulation")}</span>
+    <span class="micro">{session.mode === "live" ? t("mode.live") : t("mode.simulation")}</span>
   </footer>
 </div>
 
@@ -189,7 +189,10 @@
     color: var(--text);
   }
 
-  main { min-height: 0; overflow: hidden; }
+  .bar { grid-row: 1; }
+  .notice { grid-row: 2; }
+  main { grid-row: 3; min-height: 0; overflow: hidden; }
+  .sys { grid-row: 4; }
 
   .sys {
     display: flex;

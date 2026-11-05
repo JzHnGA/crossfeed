@@ -71,3 +71,64 @@ export async function runSimulation(input: SimInput): Promise<SimResult> {
   if (!inApp()) throw new NotInTauriError();
   return invoke<SimResult>("run_simulation", { input });
 }
+
+// ── Live sessions ──────────────────────────────────────────────
+
+export interface LiveDevice {
+  id: string;
+  name: string;
+  kind: "local" | "remote" | "self";
+  state: EngineState;
+  syncErrorUs: number;
+  maxErrorUs: number;
+  driftPpm: number;
+  bufferMs: number;
+  clockJitterUs: number;
+  rttMs: number;
+  offsetMs: number;
+  recovered: number;
+  gaps: number;
+  latePackets: number;
+  missingFrames: number;
+  resyncs: number;
+  series: [number, number][];
+}
+
+export interface LiveStatus {
+  role: "idle" | "sender" | "receiver";
+  name: string;
+  code: string | null;
+  port: number | null;
+  source: string | null;
+  localOutput: string | null;
+  targetDelayMs: number;
+  senderName: string | null;
+  senderAddr: string | null;
+  uptimeS: number;
+  retransmits: number;
+  capturePeakDb: number | null;
+  devices: LiveDevice[];
+}
+
+export interface LivePeer {
+  name: string;
+  role: "sender" | "receiver";
+  os: string;
+  addr: string;
+}
+
+function need() {
+  if (!inApp()) throw new NotInTauriError();
+}
+
+export const liveApi = {
+  devices: async () => (need(), invoke<LivePeer[]>("live_devices")),
+  startSender: async (request: { source: "system" | "tone"; delayMs: number; localOffsetMs: number }) =>
+    (need(), invoke<void>("live_start_sender", { request })),
+  startReceiver: async (request: { addr: string; code: string; senderName: string; offsetMs: number }) =>
+    (need(), invoke<void>("live_start_receiver", { request })),
+  stop: async () => (need(), invoke<void>("live_stop")),
+  status: async () => (need(), invoke<LiveStatus>("live_status")),
+  setOffset: async (id: string, ms: number) => (need(), invoke<void>("live_set_offset", { id, ms })),
+  setDelay: async (ms: number) => (need(), invoke<void>("live_set_delay", { ms })),
+};
