@@ -37,7 +37,9 @@ jobs:
           if-no-files-found: ignore
 
   app:
-    needs: test
+    # Builds in parallel with `test` (not gated on it): GitHub's macOS arm64
+    # runners are often capacity-constrained and a cancelled macOS test job
+    # must not also cancel the Windows installer build.
     strategy:
       fail-fast: false
       matrix:
