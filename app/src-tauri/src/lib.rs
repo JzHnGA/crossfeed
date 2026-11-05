@@ -247,6 +247,21 @@ async fn live_spectra(state: Live<'_>) -> Result<live::Spectra, String> {
 }
 
 #[tauri::command]
+async fn live_outputs() -> Result<Vec<live::OutputItem>, String> {
+    tauri::async_runtime::spawn_blocking(live::outputs).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn live_set_output(state: Live<'_>, id: String, name: Option<String>) -> Result<(), String> {
+    blocking!(state, |s| s.set_output(id, name))?
+}
+
+#[tauri::command]
+async fn live_set_auto_delay(state: Live<'_>, on: bool) -> Result<(), String> {
+    blocking!(state, |s| s.set_auto_delay(on))?
+}
+
+#[tauri::command]
 async fn live_set_delay(state: Live<'_>, ms: f64) -> Result<(), String> {
     blocking!(state, |s| s.set_delay(ms))?
 }
@@ -269,7 +284,10 @@ pub fn run() {
             live_set_delay,
             live_set_volume,
             live_set_channel,
-            live_spectra
+            live_spectra,
+            live_outputs,
+            live_set_output,
+            live_set_auto_delay
         ])
         .build(tauri::generate_context!())
         .expect("error while building Crossfeed")

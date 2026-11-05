@@ -71,7 +71,7 @@ fn pair_stream_and_control_over_loopback() {
     }
     let t = Instant::now();
     loop {
-        let r = sender.peers()[0].report.unwrap();
+        let r = sender.peers()[0].report.clone().unwrap();
         if (r.user_offset_ms + 4.2).abs() < 1e-3 {
             break;
         }
@@ -81,7 +81,7 @@ fn pair_stream_and_control_over_loopback() {
     sender.set_peer_volume(peer.addr, 0.5, true).unwrap();
     let t = Instant::now();
     loop {
-        let r = sender.peers()[0].report.unwrap();
+        let r = sender.peers()[0].report.clone().unwrap();
         if r.muted && (r.volume - 0.5).abs() < 1e-6 {
             break;
         }
@@ -94,7 +94,7 @@ fn pair_stream_and_control_over_loopback() {
     // a running output; headless CI audio devices sometimes never call back.
     let t = Instant::now();
     loop {
-        let r = sender.peers()[0].report.unwrap();
+        let r = sender.peers()[0].report.clone().unwrap();
         if r.spectrum.iter().any(|&b| b > 100) {
             break;
         }
@@ -108,10 +108,29 @@ fn pair_stream_and_control_over_loopback() {
     assert!(sender.source_spectrum().iter().any(|&b| b > 100), "no source spectrum");
     sender.set_peer_channel(peer.addr, crossfeed_core::packet::Channel::Left).unwrap();
     let t = Instant::now();
-    while sender.peers()[0].report.unwrap().channel != crossfeed_core::packet::Channel::Left {
+    while sender.peers()[0].report.clone().unwrap().channel != crossfeed_core::packet::Channel::Left {
         assert!(t.elapsed() < Duration::from_secs(2), "remote channel not applied");
         std::thread::sleep(Duration::from_millis(30));
     }
+    // Auto shared delay: a slow device (here: a −400 ms trim, as a
+    // Bluetooth speaker would need) raises it; removing the trim lowers it.
+    sender.set_peer_offset_ns(peer.addr, -400_000_000).unwrap();
+    let t = Instant::now();
+    while sender.target_delay_ns() < 530_000_000 {
+        sender.maintain();
+        assert!(t.elapsed() < Duration::from_secs(3), "auto delay not raised: {} ms", sender.target_delay_ns() / 1_000_000);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(sender.delay_reason().contains("test-rx"), "{}", sender.delay_reason());
+    sender.set_peer_offset_ns(peer.addr, 0).unwrap();
+    let t = Instant::now();
+    while sender.target_delay_ns() > 210_000_000 {
+        sender.maintain();
+        assert!(t.elapsed() < Duration::from_secs(3), "auto delay not lowered: {} ms", sender.target_delay_ns() / 1_000_000);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let r = sender.peers()[0].report.clone().unwrap();
+    assert!(!r.output.is_empty() && r.output_latency_ms > 0.0, "report lacks output info: {:?} {}", r.output, r.output_latency_ms);
     drop(rx);
     let t = Instant::now();
     while !sender.peers().is_empty() {

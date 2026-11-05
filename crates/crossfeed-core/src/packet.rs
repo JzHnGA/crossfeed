@@ -1,4 +1,4 @@
-//! Crossfeed UDP wire format (version 6). All integers little-endian.
+//! Crossfeed UDP wire format (version 7). All integers little-endian.
 //!
 //! ```text
 //! common    magic "CF" (2) | version u8 | kind u8 | session u32
@@ -38,7 +38,7 @@
 use std::fmt;
 
 pub const MAGIC: [u8; 2] = *b"CF";
-pub const VERSION: u8 = 6;
+pub const VERSION: u8 = 7;
 pub const COMMON_LEN: usize = 8;
 pub const AUDIO_HEADER_LEN: usize = COMMON_LEN + 28;
 /// Keep datagrams under a 1500-byte Ethernet MTU (minus IP/UDP headers).
@@ -66,7 +66,7 @@ pub const REJECT_RATE_LIMIT: u8 = 1;
 pub fn is_sealed(buf: &[u8]) -> bool {
     buf.len() >= COMMON_LEN && buf[0..2] == MAGIC && buf[2] == VERSION && buf[3] == KIND_SEALED
 }
-const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1 + 8 * 2 + 4 + 1 + crate::spectrum::BANDS + 1;
+const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1 + 8 * 2 + 4 + 1 + crate::spectrum::BANDS + 1 + 4 + 1 + 1;
 const KIND_SET_VOLUME: u8 = 14;
 const KIND_SET_CHANNEL: u8 = 15;
 
@@ -93,7 +93,7 @@ impl Channel {
 }
 
 /// Receiver health, sent back to the sender for its diagnostics view.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
     pub sync_error_us: f32,
     pub correction_ppm: f32,
@@ -119,6 +119,12 @@ pub struct Report {
     /// Level spectrum of what this device is playing (see [`crate::spectrum`]).
     pub spectrum: crate::spectrum::Bands,
     pub channel: Channel,
+    /// Output latency the device's driver reports, ms.
+    pub output_latency_ms: f32,
+    /// Output link type (`crossfeed_audio::Transport` as u8).
+    pub transport: u8,
+    /// Output device name (≤ 48 bytes).
+    pub output: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +310,14 @@ impl Message {
                 out.push(r.muted as u8);
                 out.extend_from_slice(&r.spectrum);
                 out.push(r.channel as u8);
+                out.extend_from_slice(&r.output_latency_ms.to_le_bytes());
+                out.push(r.transport);
+                let mut end = r.output.len().min(48);
+                while !r.output.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.push(end as u8);
+                out.extend_from_slice(&r.output.as_bytes()[..end]);
             }
             Message::SetChannel { session, channel } => {
                 put_common(out, KIND_SET_CHANNEL, *session);
@@ -471,6 +485,13 @@ impl Message {
                             b
                         },
                         channel: Channel::from_u8(buf[94 + crate::spectrum::BANDS]),
+                        output_latency_ms: f32::from_le_bytes(u32_at(buf, 95 + crate::spectrum::BANDS).to_le_bytes()),
+                        transport: buf[99 + crate::spectrum::BANDS],
+                        output: {
+                            let at = 100 + crate::spectrum::BANDS;
+                            let n = buf[at] as usize;
+                            String::from_utf8_lossy(buf.get(at + 1..at + 1 + n).unwrap_or(&[])).into_owned()
+                        },
                     },
                 })
             }
@@ -603,6 +624,9 @@ mod tests {
                     muted: true,
                     spectrum: core::array::from_fn(|i| i as u8 * 10),
                     channel: Channel::Right,
+                    output_latency_ms: 182.5,
+                    transport: 2,
+                    output: "Jack’s AirPods Pro".into(),
                 },
             },
             Message::Nack { session: 7, seqs: vec![1, u32::MAX, 42] },
@@ -620,8 +644,8 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert_eq!(Message::decode(b"XX\x06\x01\0\0\0\0"), Err(DecodeError::BadMagic));
-        assert_eq!(Message::decode(b"CF\x05\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(5)));
+        assert_eq!(Message::decode(b"XX\x07\x01\0\0\0\0"), Err(DecodeError::BadMagic));
+        assert_eq!(Message::decode(b"CF\x06\x01\0\0\0\0"), Err(DecodeError::UnsupportedVersion(6)));
         assert_eq!(Message::decode(b"CF"), Err(DecodeError::TooShort));
         let mut buf = Vec::new();
         Message::Audio(pkt(Codec::PcmS16)).encode(&mut buf);

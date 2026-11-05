@@ -1,11 +1,11 @@
 //! Playback through cpal (CoreAudio on Apple, WASAPI on Windows).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-use crate::Error;
+use crate::{now_ns, output_transport, Error, Transport};
 
 /// Which device channels the stereo stream goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +22,30 @@ pub struct OutputDevice {
     device: cpal::Device,
     config: cpal::StreamConfig,
     name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct OutputEntry {
+    pub name: String,
+    pub transport: Transport,
+    pub is_default: bool,
+}
+
+/// Every output device with its link type; the system default first.
+pub fn list_outputs_detailed() -> Result<Vec<OutputEntry>, Error> {
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.description().ok()).map(|d| d.name().to_string());
+    let mut v: Vec<OutputEntry> = list_outputs()?
+        .into_iter()
+        .map(|name| OutputEntry { transport: output_transport(&name), is_default: Some(&name) == default.as_ref(), name })
+        .collect();
+    v.sort_by_key(|e| !e.is_default);
+    Ok(v)
+}
+
+/// Name of the current system default output.
+pub fn default_output_name() -> Option<String> {
+    cpal::default_host().default_output_device().and_then(|d| d.description().ok()).map(|d| d.name().to_string())
 }
 
 /// Names of all output devices on the default host.
@@ -75,11 +99,16 @@ impl OutputDevice {
         let mut stereo = vec![0.0f32; CHUNK * 2];
         let failed = Arc::new(AtomicBool::new(false));
         let failed_cb = failed.clone();
+        let lead = Arc::new(AtomicI64::new(0));
+        let lead_cb = lead.clone();
+        let transport = output_transport(&self.name);
 
         let stream = self.device.build_output_stream::<f32, _, _>(
             self.config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let playback = info.timestamp().playback.as_nanos() as i64;
+                // What the driver says: time from now until this buffer is heard.
+                lead_cb.store(playback - now_ns(), Ordering::Relaxed);
                 let frames = data.len() / ch;
                 let mut done = 0;
                 while done < frames {
@@ -111,7 +140,7 @@ impl OutputDevice {
             None,
         )?;
         stream.play()?;
-        Ok(Output { _stream: stream, failed, name: self.name, sample_rate: self.config.sample_rate })
+        Ok(Output { _stream: stream, failed, lead, transport, name: self.name, sample_rate: self.config.sample_rate })
     }
 }
 
@@ -119,6 +148,8 @@ impl OutputDevice {
 pub struct Output {
     _stream: cpal::Stream,
     failed: Arc<AtomicBool>,
+    lead: Arc<AtomicI64>,
+    pub transport: Transport,
     pub name: String,
     pub sample_rate: u32,
 }
@@ -127,5 +158,15 @@ impl Output {
     /// The device reported an error (unplugged, format change). Rebuild.
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
+    }
+
+    /// Shared cell holding [`Output::reported_latency_ns`], readable from other threads.
+    pub fn latency_cell(&self) -> Arc<AtomicI64> {
+        self.lead.clone()
+    }
+
+    /// Output latency the driver reports (buffer + device + safety offset).
+    pub fn reported_latency_ns(&self) -> i64 {
+        self.lead.load(Ordering::Relaxed)
     }
 }

@@ -10,11 +10,11 @@
   import RelayLive from "../components/RelayLive.svelte";
   import VolumeControl from "../components/VolumeControl.svelte";
   import { session, simulate, isStale } from "../lib/session.svelte";
-  import { live, startPolling, stopPolling, setOffset as setLiveOffset, setVolume as setLiveVolume, allDevices } from "../lib/live.svelte";
+  import { live, startPolling, stopPolling, setOffset as setLiveOffset, setVolume as setLiveVolume, allDevices, loadOutputs, setOutput } from "../lib/live.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
   import { level, formatUs, SYNC_TOLERANCE_US } from "../lib/levels";
   import { fromSim, fromLive, type DeviceView } from "../lib/view";
-  import { liveApi } from "../lib/api";
+  import { liveApi, isWireless } from "../lib/api";
   import { startSpectra, stopSpectra } from "../lib/spectra";
   import { room, setSpatial, setChoice, resetLayout, effectiveChannel, type ChannelChoice } from "../lib/room.svelte";
 
@@ -234,6 +234,36 @@
         </section>
       {/if}
 
+      {#if liveSel}
+        {@const local = liveSel.kind !== "remote"}
+        <section class="block">
+          <h3 class="label">{t("out.label")}</h3>
+          {#if local}
+            <select class="select" onfocus={loadOutputs} onchange={(e) => liveSel && setOutput(liveSel.id, e.currentTarget.value || null)}>
+              <option value="" selected={liveSel.outputChoice === null}>{t("out.follow")}</option>
+              {#each live.outputs.length ? live.outputs : [{ name: liveSel.output, transport: liveSel.transport, isDefault: false }] as o}
+                {#if o.name}
+                  <option value={o.name} selected={liveSel.outputChoice === o.name}>{o.name}{isWireless(o.transport) ? ` · ${o.transport === "airplay" ? t("out.airplay") : t("out.bluetooth")}` : ""}</option>
+                {/if}
+              {/each}
+            </select>
+          {/if}
+          <p class="out-now">
+            {#if isWireless(liveSel.transport)}<span class="bt">{liveSel.transport === "airplay" ? t("out.airplay") : t("out.bluetooth")}</span>{/if}
+            <span class="mono">{liveSel.output || "—"}</span>
+            <span class="num muted">{liveSel.outputLatencyMs.toFixed(0)} ms {t("out.reported")}</span>
+          </p>
+          {#if isWireless(liveSel.transport)}
+            <p class="help">{t("out.wirelessHint")}</p>
+            {#if Math.abs(liveSel.offsetMs) < 0.05}
+              <button class="try" onclick={() => liveSel && setLiveOffset(liveSel.id, liveSel.name, -150)}>{t("out.try")}</button>
+            {/if}
+          {:else if !local}
+            <p class="help">{t("out.remote")}</p>
+          {/if}
+        </section>
+      {/if}
+
       {#if sel}
         {@const choice = room.choice[sel.name] ?? "auto"}
         <section class="block">
@@ -353,6 +383,12 @@
     color: var(--text-muted);
     letter-spacing: 0.04em;
   }
+  .select { height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--ef-radius-panel); background: var(--surface-base); color: var(--text-strong); font: inherit; font-size: var(--ef-fs-caption); min-width: 0; }
+  .out-now { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: var(--ef-fs-caption); color: var(--text); }
+  .out-now .muted { color: var(--text-muted); }
+  .bt { padding: 0 6px; border-radius: var(--ef-radius-pill); background: var(--data); color: var(--surface-base); font-size: var(--ef-fs-micro); font-weight: var(--ef-fw-bold); letter-spacing: 0.06em; text-transform: uppercase; }
+  .try { align-self: flex-start; height: 30px; padding: 0 12px; border: 0; border-radius: var(--ef-radius-pill); background: var(--control-dark); color: var(--text-strong); font-size: var(--ef-fs-caption); cursor: pointer; }
+  .try:active { transform: scale(var(--ef-scale-press)); }
   .room-bar { position: absolute; top: var(--ef-space-3); left: var(--ef-space-3); z-index: 6; display: flex; gap: var(--ef-space-2); align-items: center; }
   .room-toggle { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; border: 0; border-radius: var(--ef-radius-pill); background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); cursor: pointer; }
   .room-toggle .dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--text-muted); }

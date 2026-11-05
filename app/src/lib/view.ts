@@ -1,6 +1,6 @@
 // One shape for a device row/node, whether it comes from the simulator
 // (ground truth measured at the DAC) or a live session (engine estimate).
-import type { EngineState, LiveDevice, LiveStatus, SimDevice } from "./api";
+import { isWireless, type EngineState, type LiveDevice, type LiveStatus, type SimDevice } from "./api";
 
 export interface DeviceView {
   key: string;
@@ -57,7 +57,7 @@ export function fromLive(d: LiveDevice, i: number, s: LiveStatus, thisDevice: st
     key: d.id,
     index: i,
     name: d.name,
-    link: d.kind === "remote" ? "remote" : thisDevice,
+    link: (d.kind === "remote" ? "remote" : thisDevice) + (isWireless(d.transport) ? (d.transport === "airplay" ? " · AirPlay" : " · Bluetooth") : ""),
     state: d.state,
     errorUs: d.syncErrorUs,
     maxErrorUs: d.maxErrorUs,

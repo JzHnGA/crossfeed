@@ -145,7 +145,18 @@ spectrum and holds this device's own speakers. Drag devices (and the listener
 marker) to where they physically are; with **Room L / R** on, a device left of
 the listener plays the left channel and one on the right the right channel
 (per-device override: Auto / Stereo / Left / Right / Mono). The diagnostics
-band shows a live scrolling spectrogram of what each device emits. **Simulation** mode keeps the
+band shows a live scrolling spectrogram of what each device emits.
+
+**Bluetooth and AirPlay outputs.** Each device reports its output name, link
+type (detected via Core Audio on macOS, the endpoint enumerator on Windows)
+and the latency its driver reports. With **Auto** shared latency (default) the
+sender raises the shared delay to cover the slowest device's output latency
+plus any negative trim (Bluetooth ≈ 150–300 ms, AirPlay ≈ 2 s), and lowers it
+again when that device leaves; without this a slow device could only buffer.
+Outputs follow the system default and are rebuilt when headphones connect or
+disconnect; a specific output can be chosen per device. Bluetooth drivers
+often under-report latency — trim such devices earlier (the app offers
+−150 ms as a starting point); mic calibration (milestone 5) will measure it. **Simulation** mode keeps the
 ground-truth spectrogram view.
 
 ## Running the app

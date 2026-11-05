@@ -3,7 +3,7 @@
   // and run the session. The one action available at any moment is the
   // yellow button.
   import Readout from "./Readout.svelte";
-  import { live, scan, startSend, join, stop, setDelay, delaySync } from "../lib/live.svelte";
+  import { live, scan, startSend, join, stop, setDelay, setAutoDelay, delaySync } from "../lib/live.svelte";
   import { session } from "../lib/session.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
 
@@ -41,10 +41,20 @@
     <dt>{t("live.resent")}</dt><dd class="num">{live.status.retransmits}</dd>
   </dl>
   <div class="field">
-    <label class="label" for="ldelay">{t("relay.target")}</label>
-    <Readout value={String(session.targetDelayMs)} unit="ms" size="lg" />
+    <span class="label row">
+      <label for="ldelay">{t("relay.target")}</label>
+      <label class="auto" title={t("delay.autoHelp")}>
+        <input type="checkbox" checked={live.status.autoDelay} onchange={(e) => setAutoDelay(e.currentTarget.checked)} /> {t("delay.auto")}
+      </label>
+    </span>
+    <Readout value={String(Math.round(live.status.targetDelayMs))} unit="ms" size="lg" />
     <input id="ldelay" type="range" min="80" max="500" step="10" value={session.targetDelayMs} oninput={(e) => onDelay(+e.currentTarget.value)} />
     <span class="ends"><span>{t("relay.tight")}</span><span>{t("relay.stable")}</span></span>
+    {#if live.status.autoDelay && live.status.delayReason}
+      <p class="raised">{t("delay.raised").replace("{ms}", String(Math.round(live.status.targetDelayMs))).replace("{why}", live.status.delayReason)}</p>
+    {:else if live.status.autoDelay}
+      <p class="help">{t("delay.autoHelp")}</p>
+    {/if}
   </div>
 {:else if role === "receiver" && live.status}
   <dl class="kv">
@@ -134,6 +144,9 @@
   .field { display: flex; flex-direction: column; gap: var(--ef-space-2); border: 0; margin: 0; padding: 0; min-width: 0; }
   .field input[type="range"] { width: 100%; accent-color: var(--text-strong); }
   .ends { display: flex; justify-content: space-between; font-size: var(--ef-fs-micro); letter-spacing: var(--ef-tracking-label); text-transform: uppercase; color: var(--text-muted); }
+  .auto { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--text); }
+  .auto input { accent-color: var(--text-strong); margin: 0; }
+  .raised { margin: 0; font-size: var(--ef-fs-caption); color: var(--text); border-left: var(--ef-accent-bar) solid var(--warn); padding-left: var(--ef-space-2); overflow-wrap: anywhere; }
   .radio { display: flex; align-items: center; gap: var(--ef-space-2); min-height: 32px; cursor: pointer; }
   .radio input { accent-color: var(--text-strong); }
 

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossfeed_audio::{capture_channel, list_outputs, Capture, Route, ToneSource};
+use crossfeed_audio::{capture_channel, Capture, Route, ToneSource};
 use crossfeed_core::{ReceiverStats, SyncState};
 use crossfeed_net::{browse, device_name, start_receiver, start_sender, ReceiverOptions, Role, SenderOptions, DEFAULT_PORT};
 
@@ -67,8 +67,8 @@ pub fn doctor() -> R {
 }
 
 pub fn outputs() -> R {
-    for o in list_outputs()? {
-        println!("{o}");
+    for o in crossfeed_audio::list_outputs_detailed()? {
+        println!("{} {:<10} {}", if o.is_default { "*" } else { " " }, o.transport.label(), o.name);
     }
     Ok(())
 }
@@ -132,11 +132,17 @@ pub fn send(a: &Args) -> R {
     let c = &handle.code;
     println!("pairing code: {} {}   (receivers: crossfeed receive --code {c})", &c[..3], &c[3..]);
     if let Some(o) = handle.local_output_name() {
-        println!("local playback on: {o}");
+        let (tr, lat) = handle.local_output_info().unwrap_or_default();
+        println!("local playback on: {o} ({}, {lat:.0} ms reported)", tr.label());
     }
     run_loop(a, |t| {
+        handle.maintain();
         let peers = handle.peers();
-        print!("[{t:>5.0}s] {} receiver(s)  resent {}", peers.len(), handle.retransmits());
+        print!("[{t:>5.0}s] {} receiver(s)  resent {}  delay {:.0} ms", peers.len(), handle.retransmits(), handle.target_delay_ns() as f64 / 1e6);
+        let why = handle.delay_reason();
+        if !why.is_empty() {
+            print!(" (raised for {why})");
+        }
         if let Some(s) = handle.local_stats() {
             print!("  local: {}", state_str(s.state));
         }
@@ -148,8 +154,9 @@ pub fn send(a: &Args) -> R {
         for p in peers {
             match p.report {
                 Some(r) => println!(
-                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  recovered {}  gaps {}  late {}  lost {}  resync {}",
-                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.recovered, r.abandoned, r.late_packets, r.missing_frames, r.resyncs
+                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  recovered {}  gaps {}  late {}  lost {}  resync {}  out {} ({}, {:.0} ms)",
+                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.recovered, r.abandoned, r.late_packets, r.missing_frames, r.resyncs,
+                    r.output, crossfeed_audio::Transport::from_u8(r.transport).label(), r.output_latency_ms
                 ),
                 None => println!("        {:<24} (no report yet)", p.name),
             }
@@ -221,8 +228,9 @@ pub fn receive(a: &Args) -> R {
             _ => die("--channel must be stereo, left, right or mono"),
         });
     }
-    println!("receiving from {sender} · session {:08x} · output {} @ {} Hz", h.session, h.output_name, h.output_rate);
+    println!("receiving from {sender} · session {:08x} · output {} @ {} Hz", h.session, h.output_name(), h.output_rate());
     run_loop(a, |t| {
+        h.maintain();
         let l = h.loss_stats();
         println!("[{t:>5.0}s] {}  recovered {} gaps {}", line(&h.stats()), l.recovered, l.abandoned)
     });

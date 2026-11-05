@@ -80,6 +80,12 @@ pub struct LiveDevice {
     pub spectrum: Vec<u8>,
     /// 0 stereo, 1 left, 2 right, 3 mono.
     pub channel: u8,
+    /// Output device this device plays on, its link type and reported latency.
+    pub output: String,
+    pub transport: &'static str,
+    pub output_latency_ms: f64,
+    /// Chosen output (`None` = following the system default). Local devices only.
+    pub output_choice: Option<String>,
     pub series: Vec<(f64, f64)>,
 }
 
@@ -109,6 +115,12 @@ pub struct LiveStatus {
     pub port: Option<u16>,
     pub source: Option<String>,
     pub local_output: Option<String>,
+    /// Sender: shared delay follows the slowest device.
+    pub auto_delay: bool,
+    /// Sender: which device raised the shared delay (empty = none).
+    pub delay_reason: String,
+    /// Sender: the shared delay the user set (auto mode's minimum).
+    pub base_delay_ms: f64,
     pub target_delay_ms: f64,
     pub sender_name: Option<String>,
     pub sender_addr: Option<String>,
@@ -144,6 +156,8 @@ enum Cmd {
     Volume(String, f32, bool, Reply<Result<(), String>>),
     Channel(String, u8, Reply<Result<(), String>>),
     Spectra(Reply<Spectra>),
+    Output(String, Option<String>, Reply<Result<(), String>>),
+    AutoDelay(bool, Reply<Result<(), String>>),
 }
 
 pub struct LiveService {
@@ -190,12 +204,36 @@ impl LiveService {
     pub fn set_channel(&self, id: String, channel: u8) -> Result<(), String> {
         self.call(|t| Cmd::Channel(id, channel, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
+    pub fn set_output(&self, id: String, name: Option<String>) -> Result<(), String> {
+        self.call(|t| Cmd::Output(id, name, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn set_auto_delay(&self, on: bool) -> Result<(), String> {
+        self.call(|t| Cmd::AutoDelay(on, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
     pub fn spectra(&self) -> Spectra {
         self.call(Cmd::Spectra).unwrap_or_default()
     }
     pub fn set_delay(&self, ms: f64) -> Result<(), String> {
         self.call(|t| Cmd::Delay(ms, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputItem {
+    pub name: String,
+    pub transport: &'static str,
+    pub is_default: bool,
+}
+
+/// This machine's output devices (virtual cables and streaming drivers hidden).
+pub fn outputs() -> Result<Vec<OutputItem>, String> {
+    Ok(crossfeed_audio::list_outputs_detailed()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|o| !crossfeed_audio::system::is_virtual_output(&o.name))
+        .map(|o| OutputItem { name: o.name, transport: o.transport.label(), is_default: o.is_default })
+        .collect())
 }
 
 /// Browse the network for Crossfeed devices (blocking, ~1.5 s).
@@ -364,6 +402,25 @@ impl Actor {
                 };
                 let _ = reply.send(r);
             }
+            Cmd::Output(id, name, reply) => {
+                let r = match &self.session {
+                    Session::Sender { handle, .. } if id == "local" => handle.set_local_output(name).map_err(|e| e.to_string()),
+                    Session::Receiver { handle, .. } => handle.set_output(name).map_err(|e| e.to_string()),
+                    Session::Idle => Err("no live session".into()),
+                    _ => Err("a remote device's output can only be chosen on that device".into()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::AutoDelay(on, reply) => {
+                let r = match &self.session {
+                    Session::Sender { handle, .. } => {
+                        handle.set_auto_delay(on);
+                        Ok(())
+                    }
+                    _ => Err("only the sender sets the shared latency".into()),
+                };
+                let _ = reply.send(r);
+            }
             Cmd::Spectra(reply) => {
                 let s = match &self.session {
                     Session::Idle => Spectra::default(),
@@ -455,6 +512,11 @@ impl Actor {
                     (d.volume, d.muted) = handle.local_volume().unwrap_or((1.0, false));
                     d.spectrum = handle.local_spectrum().map(|b| b.to_vec()).unwrap_or_default();
                     d.channel = handle.local_channel() as u8;
+                    d.output = handle.local_output_name().unwrap_or_default();
+                    let (tr, lat) = handle.local_output_info().unwrap_or_default();
+                    d.transport = tr.label();
+                    d.output_latency_ms = lat;
+                    d.output_choice = handle.local_output_choice();
                     d
                 });
                 let mut v = Vec::new();
@@ -477,6 +539,9 @@ impl Actor {
                         d.muted = r.muted;
                         d.spectrum = r.spectrum.to_vec();
                         d.channel = r.channel as u8;
+                        d.output = r.output.clone();
+                        d.transport = crossfeed_audio::Transport::from_u8(r.transport).label();
+                        d.output_latency_ms = r.output_latency_ms as f64;
                     }
                     v.push(d);
                 }
@@ -491,12 +556,21 @@ impl Actor {
                 (d.volume, d.muted) = handle.volume();
                 d.spectrum = handle.spectrum().to_vec();
                 d.channel = handle.channel() as u8;
+                d.output = handle.output_name();
+                d.transport = handle.output_transport().label();
+                d.output_latency_ms = handle.output_latency_ms();
+                d.output_choice = handle.output_choice();
                 (None, vec![d])
             }
         }
     }
 
     fn sample(&mut self) {
+        match &self.session {
+            Session::Sender { handle, .. } => handle.maintain(),
+            Session::Receiver { handle, .. } => handle.maintain(),
+            Session::Idle => {}
+        }
         if let Session::Sender { capture, .. } = &self.session {
             if let Some(p) = capture.take_peak() {
                 self.peak = Some(self.peak.map_or(p, |q| q * 0.5 + p * 0.5).max(p));
@@ -547,7 +621,10 @@ impl Actor {
                 s.code = Some(handle.code.clone());
                 s.port = Some(handle.port);
                 s.source = Some(capture.description());
-                s.local_output = handle.local_output_name().map(str::to_string);
+                s.local_output = handle.local_output_name();
+                s.auto_delay = handle.auto_delay();
+                s.delay_reason = handle.delay_reason();
+                s.base_delay_ms = handle.base_delay_ns() as f64 / 1e6;
                 s.target_delay_ms = handle.target_delay_ns() as f64 / 1e6;
                 s.retransmits = handle.retransmits();
                 s.capture_peak_db = self.peak.map(|p| 20.0 * (p.max(1e-6) as f64).log10());
@@ -557,7 +634,7 @@ impl Actor {
                 s.role = "receiver";
                 s.sender_name = Some(sender_name.clone());
                 s.sender_addr = Some(sender_addr.to_string());
-                s.local_output = Some(handle.output_name.clone());
+                s.local_output = Some(handle.output_name());
             }
         }
         s

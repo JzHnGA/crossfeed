@@ -3,6 +3,7 @@
 
 pub mod discovery;
 pub mod level;
+pub mod playback;
 pub mod receiver;
 pub mod secure;
 pub mod sender;

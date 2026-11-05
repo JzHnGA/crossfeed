@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossfeed_audio::{now_ns, open_output, Output, Route};
+use crossfeed_audio::{now_ns, Route, Transport};
 use crossfeed_core::loss::{LossStats, LossTracker};
 use crossfeed_core::packet::{Message, Report, REJECT_RATE_LIMIT};
 use crossfeed_core::rt::{self, NetSide};
@@ -15,6 +15,7 @@ use crossfeed_core::{ClockSample, ReceiverConfig, ReceiverStats, SyncState};
 
 use crate::discovery::{Advert, Role};
 use crate::level::{level, Level};
+use crate::playback::Playback;
 use crate::secure::{normalize_code, start_pairing, Sealer};
 use crate::{sock, Error};
 
@@ -48,10 +49,8 @@ pub struct ReceiverHandle {
     threads: Vec<JoinHandle<()>>,
     socket: UdpSocket,
     sender: SocketAddr,
-    _output: Output,
+    playback: Mutex<Playback>,
     _advert: Option<Advert>,
-    pub output_name: String,
-    pub output_rate: u32,
     pub session: u32,
 }
 
@@ -121,18 +120,13 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         }
     };
 
-    let device = open_output(opts.output.as_deref())?;
-    let output_name = device.name().to_string();
-    let output_rate = device.sample_rate();
-    let mut cfg = ReceiverConfig::new(rate, channels as usize, output_rate);
+    let mut cfg = ReceiverConfig::new(rate, channels as usize, 48_000);
     cfg.target_delay_ns = delay;
     cfg.user_offset_ns = opts.user_offset_ns;
-    let (net, mut audio) = rt::split(cfg, false);
-    let (lvl, mut writer) = level(output_rate, opts.volume, false, opts.gain);
-    let output = device.start(opts.route, move |b, t| {
-        audio.render(b, t);
-        writer.process(b);
-    })?;
+    let (net, audio) = rt::split(cfg, false);
+    let (lvl, writer) = level(48_000, opts.volume, false, opts.gain);
+    let playback = Playback::start(opts.output.clone(), opts.route, audio, writer)?;
+    let meta = playback.meta();
     let net = Arc::new(Mutex::new(net));
     // Lost packets stay playable for about the shared delay; stop asking
     // 20 ms before they would be due.
@@ -193,7 +187,12 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     Ok(Message::ClockResponse { t1, t2, t3, .. }) => {
                         net.lock().unwrap().on_clock_sample(ClockSample { t1, t2, t3, t4 })
                     }
-                    Ok(Message::Welcome { target_delay_ns, .. }) => net.lock().unwrap().set_target_delay_ns(target_delay_ns),
+                    Ok(Message::Welcome { target_delay_ns, .. }) => {
+                        net.lock().unwrap().set_target_delay_ns(target_delay_ns);
+                        // The sender may raise the shared delay for a slow
+                        // (Bluetooth) device: lost packets stay playable longer.
+                        loss.lock().unwrap().max_age_ns = (target_delay_ns - 20_000_000).max(10_000_000);
+                    }
                     _ => {}
                 }
             }
@@ -204,6 +203,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     {
         let socket = socket.try_clone()?;
         let (net, loss, stop, sender, name) = (net.clone(), loss.clone(), stop.clone(), opts.sender, opts.name.clone());
+        let meta = meta.clone();
         let recovery = opts.recovery;
         let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
         threads.push(std::thread::Builder::new().name("cf-recv-out".into()).spawn(move || {
@@ -238,6 +238,10 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     report.muted = lvl.muted();
                     report.spectrum = lvl.bands();
                     report.channel = lvl.channel();
+                    let m = meta.lock().unwrap().clone();
+                    report.output_latency_ms = m.latency_ms();
+                    report.transport = m.transport as u8;
+                    report.output = m.name;
                     send(Message::Report { session, report }, &mut out);
                 }
                 std::thread::sleep(CLOCK_INTERVAL);
@@ -246,7 +250,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, level: lvl, threads, socket, sender: opts.sender, _output: output, _advert: advert, output_name, output_rate, session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
@@ -276,6 +280,9 @@ pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Repor
         muted: false,
         spectrum: [0; crossfeed_core::spectrum::BANDS],
         channel: Default::default(),
+        output_latency_ms: 0.0,
+        transport: 0,
+        output: String::new(),
     }
 }
 
@@ -295,6 +302,36 @@ impl ReceiverHandle {
 
     pub fn set_volume(&self, volume: f32, muted: bool) {
         self.level.set(volume, muted);
+    }
+
+    /// Keep the output alive across device changes; call every few 100 ms.
+    pub fn maintain(&self) {
+        self.playback.lock().unwrap().maintain();
+    }
+
+    /// Choose the output device (`None` = follow the system default).
+    pub fn set_output(&self, name: Option<String>) -> Result<(), Error> {
+        self.playback.lock().unwrap().set_choice(name)
+    }
+
+    pub fn output_choice(&self) -> Option<String> {
+        self.playback.lock().unwrap().choice().map(str::to_string)
+    }
+
+    pub fn output_name(&self) -> String {
+        self.playback.lock().unwrap().name()
+    }
+
+    pub fn output_rate(&self) -> u32 {
+        self.playback.lock().unwrap().sample_rate()
+    }
+
+    pub fn output_transport(&self) -> Transport {
+        self.playback.lock().unwrap().transport()
+    }
+
+    pub fn output_latency_ms(&self) -> f64 {
+        self.playback.lock().unwrap().latency_ns() as f64 / 1e6
     }
 
     pub fn set_channel(&self, c: crossfeed_core::packet::Channel) {

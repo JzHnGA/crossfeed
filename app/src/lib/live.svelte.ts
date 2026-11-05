@@ -2,6 +2,7 @@
 import { liveApi, inApp, NotInTauriError, type LiveDevice, type LivePeer, type LiveStatus } from "./api";
 
 export const live = $state({
+  outputs: [] as import("./api").OutputItem[],
   status: null as LiveStatus | null,
   peers: [] as LivePeer[],
   scanning: false,
@@ -59,7 +60,7 @@ async function poll() {
   try {
     const s = await liveApi.status();
     live.status = s;
-    if (s.role === "sender" && Date.now() - lastDelayEdit > 1500) delaySync.apply(s.targetDelayMs);
+    if (s.role === "sender" && Date.now() - lastDelayEdit > 1500) delaySync.apply(s.baseDelayMs || s.targetDelayMs);
     const all = allDevices(s);
     // Re-apply each device's remembered trim and volume the first time it shows up.
     for (const d of all) {
@@ -163,6 +164,23 @@ export function setVolume(id: string, name: string, volume: number, muted: boole
     d.muted = muted;
   }
   debounce("v" + id, () => liveApi.setVolume(id, volume, muted).catch(fail));
+}
+
+export async function loadOutputs() {
+  try {
+    live.outputs = await liveApi.outputs();
+  } catch (e) {
+    fail(e);
+  }
+}
+
+export function setOutput(id: string, name: string | null) {
+  liveApi.setOutput(id, name).then(poll).catch(fail);
+}
+
+export function setAutoDelay(on: boolean) {
+  if (live.status) live.status.autoDelay = on;
+  liveApi.setAutoDelay(on).then(poll).catch(fail);
 }
 
 export function setDelay(ms: number) {

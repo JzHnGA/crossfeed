@@ -11,13 +11,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossfeed_audio::{now_ns, open_output, CaptureRx, Output, Route};
+use crossfeed_audio::{now_ns, CaptureRx, Route, Transport};
 use crossfeed_core::packet::{is_sealed, AudioPacket, Codec, Message, Report, REJECT_RATE_LIMIT};
 use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ReceiverConfig, ReceiverStats, Sender};
 
 use crate::discovery::{Advert, Role};
 use crate::level::{level, Level};
+use crate::playback::Playback;
 use crossfeed_core::spectrum::{Analyzer, Bands};
 use crate::secure::{answer_pairing, new_code, Opener, Sealer, MAX_PAIR_ATTEMPTS};
 use crate::{sock, Error};
@@ -78,11 +79,19 @@ struct Shared {
     source: Mutex<Analyzer>,
 }
 
+/// This machine's own in-sync speakers: scheduler control, output, level.
+type Local = (Arc<Mutex<NetSide>>, Mutex<Playback>, Arc<Level>);
+
 pub struct SenderHandle {
     shared: Arc<Shared>,
     socket: UdpSocket,
     threads: Vec<JoinHandle<()>>,
-    local: Option<(Arc<Mutex<NetSide>>, Output, Arc<Level>)>,
+    local: Option<Local>,
+    local_offset_ns: AtomicI64,
+    /// Shared delay the user asked for; auto mode may raise it.
+    base_delay_ns: AtomicI64,
+    auto_delay: AtomicBool,
+    delay_reason: Mutex<String>,
     _advert: Option<Advert>,
     pub session: u32,
     pub port: u16,
@@ -124,17 +133,13 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     let local = match &opts.local_output {
         None => None,
         Some(dev) => {
-            let device = open_output(dev.as_deref())?;
-            let mut cfg = ReceiverConfig::new(rate, channels as usize, device.sample_rate());
+            let mut cfg = ReceiverConfig::new(rate, channels as usize, 48_000);
             cfg.target_delay_ns = opts.target_delay_ns;
             cfg.user_offset_ns = opts.local_offset_ns;
-            let (net, mut audio) = rt::split(cfg, true);
-            let (lvl, mut writer) = level(device.sample_rate(), opts.local_volume, false, opts.local_gain);
-            let out = device.start(Route::Stereo, move |buf, t| {
-                audio.render(buf, t);
-                writer.process(buf);
-            })?;
-            Some((Arc::new(Mutex::new(net)), out, lvl))
+            let (net, audio) = rt::split(cfg, true);
+            let (lvl, writer) = level(48_000, opts.local_volume, false, opts.local_gain);
+            let playback = Playback::start(dev.clone(), Route::Stereo, audio, writer)?;
+            Some((Arc::new(Mutex::new(net)), Mutex::new(playback), lvl))
         }
     };
 
@@ -294,7 +299,21 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     }
 
     let advert = if opts.advertise { Some(Advert::register(&opts.name, Role::Sender, port)?) } else { None };
-    Ok(SenderHandle { shared, socket, threads, local, _advert: advert, session, port, code, name: opts.name })
+    Ok(SenderHandle {
+        shared,
+        socket,
+        threads,
+        local,
+        local_offset_ns: AtomicI64::new(opts.local_offset_ns),
+        base_delay_ns: AtomicI64::new(opts.target_delay_ns),
+        auto_delay: AtomicBool::new(true),
+        delay_reason: Mutex::new(String::new()),
+        _advert: advert,
+        session,
+        port,
+        code,
+        name: opts.name,
+    })
 }
 
 fn prune(shared: &Shared, openers: &mut HashMap<SocketAddr, Opener>) {
@@ -320,7 +339,7 @@ impl SenderHandle {
             .unwrap()
             .iter()
             .filter(|(_, p)| p.subscribed)
-            .map(|(a, p)| PeerStatus { name: p.name.clone(), addr: *a, report: p.report, last_seen_ms: p.last_seen.elapsed().as_millis() as u64 })
+            .map(|(a, p)| PeerStatus { name: p.name.clone(), addr: *a, report: p.report.clone(), last_seen_ms: p.last_seen.elapsed().as_millis() as u64 })
             .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
@@ -332,8 +351,95 @@ impl SenderHandle {
     }
 
     /// Device the sender's own in-sync copy plays on.
-    pub fn local_output_name(&self) -> Option<&str> {
-        self.local.as_ref().map(|(_, o, _)| o.name.as_str())
+    pub fn local_output_name(&self) -> Option<String> {
+        self.local.as_ref().map(|(_, p, _)| p.lock().unwrap().name())
+    }
+
+    /// (link type, driver-reported latency ms) of this machine's own output.
+    pub fn local_output_info(&self) -> Option<(Transport, f64)> {
+        self.local.as_ref().map(|(_, p, _)| {
+            let p = p.lock().unwrap();
+            (p.transport(), p.latency_ns() as f64 / 1e6)
+        })
+    }
+
+    /// Choose this machine's own output (`None` = follow the system default).
+    pub fn set_local_output(&self, name: Option<String>) -> Result<(), Error> {
+        match &self.local {
+            Some((_, p, _)) => p.lock().unwrap().set_choice(name),
+            None => Err("this sender does not play locally".into()),
+        }
+    }
+
+    pub fn local_output_choice(&self) -> Option<String> {
+        self.local.as_ref().and_then(|(_, p, _)| p.lock().unwrap().choice().map(str::to_string))
+    }
+
+    /// Call every few hundred ms from the owning thread: keeps the local
+    /// output alive across device changes and adapts the shared delay.
+    pub fn maintain(&self) {
+        if let Some((_, p, _)) = &self.local {
+            p.lock().unwrap().maintain();
+        }
+        if self.auto_delay.load(Ordering::Relaxed) {
+            self.adapt_delay();
+        }
+    }
+
+    /// Auto mode: the shared delay must cover the slowest device's output
+    /// latency (Bluetooth ≈ 150–300 ms, AirPlay ≈ 2 s) plus any negative
+    /// trim, with headroom for the network; otherwise that device can only
+    /// buffer. Raises promptly, lowers with hysteresis.
+    fn adapt_delay(&self) {
+        const HEADROOM_MS: f64 = 130.0;
+        let mut need = (0.0f64, String::new());
+        let mut consider = |name: &str, latency_ms: f64, offset_ms: f64, transport: Transport| {
+            let n = latency_ms + (-offset_ms).max(0.0) + HEADROOM_MS;
+            if n > need.0 {
+                let trim = if offset_ms < 0.0 { format!(", trim {offset_ms:.0} ms") } else { String::new() };
+                need = (n, format!("{name} ({}, {latency_ms:.0} ms{trim})", transport.label()));
+            }
+        };
+        if let Some((t, l)) = self.local_output_info() {
+            consider(&self.name, l, self.local_offset_ns.load(Ordering::Relaxed) as f64 / 1e6, t);
+        }
+        for p in self.peers() {
+            if let Some(r) = &p.report {
+                let label = if r.output.is_empty() { p.name.clone() } else { format!("{} · {}", p.name, r.output) };
+                consider(&label, r.output_latency_ms as f64, r.user_offset_ms as f64, Transport::from_u8(r.transport));
+            }
+        }
+        let base = self.base_delay_ns.load(Ordering::Relaxed) as f64 / 1e6;
+        let want = (need.0.max(base) / 10.0).ceil() * 10.0;
+        let want = want.min(3000.0);
+        let cur = self.target_delay_ns() as f64 / 1e6;
+        *self.delay_reason.lock().unwrap() = if need.0 > base { need.1 } else { String::new() };
+        if want > cur + 0.5 || want < cur - 50.0 {
+            self.apply_delay((want * 1e6) as i64);
+        }
+    }
+
+    /// Auto shared delay on/off (on by default).
+    pub fn set_auto_delay(&self, on: bool) {
+        self.auto_delay.store(on, Ordering::Relaxed);
+        if !on {
+            self.apply_delay(self.base_delay_ns.load(Ordering::Relaxed));
+            self.delay_reason.lock().unwrap().clear();
+        }
+    }
+
+    /// The delay the user asked for (auto mode's minimum).
+    pub fn base_delay_ns(&self) -> i64 {
+        self.base_delay_ns.load(Ordering::Relaxed)
+    }
+
+    pub fn auto_delay(&self) -> bool {
+        self.auto_delay.load(Ordering::Relaxed)
+    }
+
+    /// Which device forced the shared delay up, if any.
+    pub fn delay_reason(&self) -> String {
+        self.delay_reason.lock().unwrap().clone()
     }
 
     /// Stats of the sender's own speakers.
@@ -342,6 +448,7 @@ impl SenderHandle {
     }
 
     pub fn set_local_offset_ns(&self, ns: i64) {
+        self.local_offset_ns.store(ns, Ordering::Relaxed);
         if let Some((n, _, _)) = &self.local {
             n.lock().unwrap().set_user_offset_ns(ns);
         }
@@ -410,8 +517,21 @@ impl SenderHandle {
         self.shared.source.lock().unwrap().bands()
     }
 
-    /// Change the shared delay for everyone (every device re-seeks once).
+    /// Set the shared delay (in auto mode: the minimum; slow devices may
+    /// raise it). Every device re-seeks once.
     pub fn set_target_delay_ns(&self, ns: i64) {
+        self.base_delay_ns.store(ns, Ordering::Relaxed);
+        if self.auto_delay.load(Ordering::Relaxed) {
+            self.adapt_delay();
+            if self.target_delay_ns() != ns && self.delay_reason().is_empty() {
+                self.apply_delay(ns);
+            }
+        } else {
+            self.apply_delay(ns);
+        }
+    }
+
+    fn apply_delay(&self, ns: i64) {
         self.shared.target_delay_ns.store(ns, Ordering::Relaxed);
         if let Some((n, _, _)) = &self.local {
             n.lock().unwrap().set_target_delay_ns(ns);

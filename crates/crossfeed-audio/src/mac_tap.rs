@@ -23,7 +23,7 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString, NSUU
 
 use crate::{capture_channel, CaptureRx, CaptureTx, Error};
 
-fn check(status: i32, what: &str) -> Result<(), Error> {
+pub(crate) fn check(status: i32, what: &str) -> Result<(), Error> {
     if status == 0 {
         Ok(())
     } else {
@@ -33,7 +33,7 @@ fn check(status: i32, what: &str) -> Result<(), Error> {
     }
 }
 
-fn addr(selector: u32) -> AudioObjectPropertyAddress {
+pub(crate) fn addr(selector: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -41,7 +41,7 @@ fn addr(selector: u32) -> AudioObjectPropertyAddress {
     }
 }
 
-unsafe fn get<T: Copy>(obj: AudioObjectID, selector: u32, qualifier: Option<&[u8]>) -> Result<T, Error> {
+pub(crate) unsafe fn get<T: Copy>(obj: AudioObjectID, selector: u32, qualifier: Option<&[u8]>) -> Result<T, Error> {
     let mut a = addr(selector);
     let mut out: T = std::mem::zeroed();
     let mut size = std::mem::size_of::<T>() as u32;

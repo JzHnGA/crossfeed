@@ -97,6 +97,11 @@ export interface LiveDevice {
   spectrum: number[];
   /** 0 stereo, 1 left, 2 right, 3 mono. */
   channel: number;
+  output: string;
+  transport: Transport;
+  outputLatencyMs: number;
+  /** Local devices: chosen output, null = following the system default. */
+  outputChoice: string | null;
   series: [number, number][];
 }
 
@@ -119,8 +124,20 @@ export interface LiveStatus {
   retransmits: number;
   capturePeakDb: number | null;
   local: LiveDevice | null;
+  autoDelay: boolean;
+  delayReason: string;
+  baseDelayMs: number;
   sourceSpectrum: number[] | null;
   devices: LiveDevice[];
+}
+
+export type Transport = "unknown" | "built-in" | "bluetooth" | "usb" | "hdmi" | "airplay" | "virtual" | "other";
+export const isWireless = (t: Transport) => t === "bluetooth" || t === "airplay";
+
+export interface OutputItem {
+  name: string;
+  transport: Transport;
+  isDefault: boolean;
 }
 
 export interface LivePeer {
@@ -146,5 +163,8 @@ export const liveApi = {
   setVolume: async (id: string, volume: number, muted: boolean) => (need(), invoke<void>("live_set_volume", { id, volume, muted })),
   setChannel: async (id: string, channel: number) => (need(), invoke<void>("live_set_channel", { id, channel })),
   spectra: async () => (need(), invoke<Spectra>("live_spectra")),
+  outputs: async () => (need(), invoke<OutputItem[]>("live_outputs")),
+  setOutput: async (id: string, name: string | null) => (need(), invoke<void>("live_set_output", { id, name })),
+  setAutoDelay: async (on: boolean) => (need(), invoke<void>("live_set_auto_delay", { on })),
   setDelay: async (ms: number) => (need(), invoke<void>("live_set_delay", { ms })),
 };
