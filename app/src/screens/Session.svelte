@@ -10,7 +10,7 @@
   import RelayLive from "../components/RelayLive.svelte";
   import VolumeControl from "../components/VolumeControl.svelte";
   import { session, simulate, isStale } from "../lib/session.svelte";
-  import { live, startPolling, stopPolling, setOffset as setLiveOffset, setVolume as setLiveVolume, allDevices, loadOutputs, setOutput } from "../lib/live.svelte";
+  import { live, startPolling, stopPolling, setOffset as setLiveOffset, setVolume as setLiveVolume, allDevices, loadOutputs, setOutput, master, masterChange } from "../lib/live.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
   import { level, formatUs, SYNC_TOLERANCE_US } from "../lib/levels";
   import { fromSim, fromLive, type DeviceView } from "../lib/view";
@@ -137,6 +137,13 @@
 
     {#if isLive}
       <RelayLive />
+      {#if (status?.role ?? "idle") !== "idle"}
+        <div class="field">
+          <h3 class="label">{t("master.label")}</h3>
+          <VolumeControl volume={master.value} muted={master.muted} onchange={masterChange} />
+          <p class="help">{t("master.help")}</p>
+        </div>
+      {/if}
     {:else}
       <h2 class="crumb">{crumb("relay.title")}</h2>
       <div class="mode">

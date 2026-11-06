@@ -27,6 +27,7 @@ export const live = $state({
 const OFFSET_KEY = "crossfeed.offset.";
 const VOLUME_KEY = "crossfeed.volume.";
 const LAST_SENDER_KEY = "crossfeed.lastSender";
+const MASTER_KEY = "crossfeed.master";
 
 /** Remember the sender we just joined, for auto-connect next time. */
 export function rememberSender(name: string, addr: string, code: string) {
@@ -234,12 +235,71 @@ export function setOffset(id: string, name: string, ms: number) {
 
 export function setVolume(id: string, name: string, volume: number, muted: boolean) {
   saveVolume(name, volume, muted);
+  // Keep the master fader's base in sync: a per-device edit means "this is
+  // the level I want at master 100 %". Master-driven writes skip this.
+  if (!muted && !applyingMaster) baseVolume.set(id, master.value > 0.02 ? clamp01(volume / master.value) : 1);
   const d = find(id);
   if (d) {
     d.volume = volume;
     d.muted = muted;
   }
   debounce("v" + id, () => liveApi.setVolume(id, volume, muted).catch(fail));
+}
+
+// ── Master volume: one fader that scales every device together ──
+// Non-destructive: each device's level at master 100 % is remembered, so
+// dragging the master down and back up restores the previous balance.
+export const master = $state({
+  value: clamp01(Number(localStorage.getItem(MASTER_KEY) ?? "1") || 0),
+  muted: false,
+});
+/** Base volume per device id — its level when the master is at 100 %. */
+const baseVolume = new Map<string, number>();
+/** True while setMaster / setMasterMuted writes device volumes. */
+let applyingMaster = false;
+
+function clamp01(x: number) {
+  return Math.min(1, Math.max(0, x));
+}
+
+function baseOf(id: string, current: number) {
+  if (!baseVolume.has(id)) baseVolume.set(id, current);
+  return baseVolume.get(id)!;
+}
+
+/** Set the master level (0–1) and rescale every device. */
+export function setMaster(value: number) {
+  master.value = clamp01(value);
+  master.muted = false;
+  localStorage.setItem(MASTER_KEY, String(master.value));
+  applyingMaster = true;
+  try {
+    for (const d of allDevices(live.status)) {
+      setVolume(d.id, d.name, clamp01(baseOf(d.id, d.volume) * master.value), false);
+    }
+  } finally {
+    applyingMaster = false;
+  }
+}
+
+/** Mute / unmute everything; levels are kept so unmuting restores them. */
+export function setMasterMuted(muted: boolean) {
+  master.muted = muted;
+  applyingMaster = true;
+  try {
+    for (const d of allDevices(live.status)) {
+      baseOf(d.id, d.volume);
+      setVolume(d.id, d.name, d.volume, muted);
+    }
+  } finally {
+    applyingMaster = false;
+  }
+}
+
+/** VolumeControl handler: a click with an unchanged level is the mute button. */
+export function masterChange(volume: number, muted: boolean) {
+  if (muted !== master.muted && Math.abs(volume - master.value) < 0.005) setMasterMuted(muted);
+  else setMaster(volume);
 }
 
 export async function loadOutputs() {
