@@ -26,7 +26,7 @@ jobs:
             bundle: "target/aarch64-apple-darwin/release/bundle/dmg/*.dmg"
           - os: windows-latest
             args: ""
-            bundle: "target/release/bundle/nsis/*.exe target/release/bundle/msi/*.msi"
+            bundle: "target/release/bundle/nsis/*.exe"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +55,16 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
       - name: Build app
         working-directory: app
-        run: npx tauri build ${{ matrix.args }}
+        shell: bash
+        # Without a signing certificate the identity env vars are empty
+        # strings, which tauri passes to codesign verbatim ("no identity
+        # found"). Unset them so tauri falls back to ad-hoc signing and
+        # skips notarization.
+        run: |
+          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            unset APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          npx tauri build ${{ matrix.args }}
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
