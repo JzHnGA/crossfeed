@@ -4,6 +4,7 @@
 pub mod capture;
 pub mod clock;
 pub mod output;
+pub mod sleep;
 pub mod system;
 #[cfg(target_os = "macos")]
 pub mod hal_source;

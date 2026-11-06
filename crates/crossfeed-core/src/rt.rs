@@ -223,6 +223,15 @@ impl NetSide {
         &self.clock
     }
 
+    /// Discard the clock estimate after a local suspend was detected: the
+    /// samples that arrive now all disagree with the old fit, and waiting
+    /// for the step detector would cost a few extra exchanges. The audio
+    /// side falls back to WaitingClock until the sync reconverges.
+    pub fn reset_clock(&mut self) {
+        self.clock.reset();
+        self.shared.clock.store(&self.clock.map());
+    }
+
     /// Latest scheduler stats merged with the clock estimate.
     pub fn stats(&mut self) -> ReceiverStats {
         let mut s = self.stats_rx.read();

@@ -8,6 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossfeed_audio::{now_ns, Route, Transport};
+use crossfeed_audio::sleep::{inhibit_sleep, SleepGuard};
 use crossfeed_core::loss::{LossStats, LossTracker};
 use crossfeed_core::packet::{Message, Report, REJECT_RATE_LIMIT};
 use crossfeed_core::rt::{self, NetSide};
@@ -54,6 +55,8 @@ pub struct ReceiverHandle {
     sender: SocketAddr,
     playback: Mutex<Playback>,
     _advert: Option<Advert>,
+    /// Keep this machine awake for the lifetime of the session.
+    _sleep: SleepGuard,
     pub session: u32,
 }
 
@@ -231,7 +234,20 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
             let mut id = 0u32;
             let mut seqs = Vec::new();
             let (mut last_sub, mut last_report) = (Instant::now(), Instant::now());
+            let mut last_tick = now_ns();
             while !stop.load(Ordering::Relaxed) {
+                // Detect a local suspend: this loop wakes every 25 ms, so a
+                // multi-second gap means the machine slept. The clock fit is
+                // now off by the slept duration and the loss tracker's
+                // picture of "due" packets is stale — reset both at once
+                // instead of waiting for the step detector to trip.
+                let now = now_ns();
+                if now - last_tick > 2_000_000_000 {
+                    net.lock().unwrap().reset_clock();
+                    loss.lock().unwrap().reset();
+                    last_sub = Instant::now() - SUBSCRIBE_INTERVAL;
+                }
+                last_tick = now;
                 id = id.wrapping_add(1);
                 send(Message::ClockRequest { session, id, t1: now_ns() }, &mut out);
                 seqs.clear();
@@ -264,7 +280,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {

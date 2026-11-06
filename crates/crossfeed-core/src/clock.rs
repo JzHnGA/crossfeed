@@ -39,6 +39,16 @@ const MAX_DRIFT: f64 = 250e-6;
 /// meaningfully delaying convergence.
 const SLOPE_ALPHA: f64 = 0.025;
 
+/// An offset sample further than this from the current fit is treated as a
+/// clock step (one side suspended, the network path changed, ...) rather than
+/// queueing noise. Single Wi-Fi bursts can reach a few hundred ms, so the
+/// step must repeat [`STEP_RUN`] times in a row before the estimate is
+/// thrown away.
+const STEP_NS: f64 = 100_000_000.0;
+
+/// Consecutive out-of-fit samples that trigger a full resync.
+const STEP_RUN: u32 = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockSample {
     /// Request sent, local clock.
@@ -164,6 +174,9 @@ pub struct ClockSync {
     identity: bool,
     /// Smoothed drift (fraction); the scheduler consumes this.
     slope: f64,
+    /// Consecutive samples that disagreed with the fitted line by more than
+    /// [`STEP_NS`]; at [`STEP_RUN`] the estimate is reset.
+    step_run: u32,
 }
 
 impl Default for ClockSync {
@@ -186,6 +199,7 @@ impl ClockSync {
             stats: ClockStats::default(),
             identity: false,
             slope: 0.0,
+            step_run: 0,
         }
     }
 
@@ -204,12 +218,32 @@ impl ClockSync {
             self.line = None;
             self.stats = ClockStats::default();
             self.slope = 0.0;
+            self.step_run = 0;
         }
     }
 
     pub fn add(&mut self, s: ClockSample) {
         if self.identity || s.t4 < s.t1 || s.t3 < s.t2 || s.delay_ns() < 0 {
             return;
+        }
+        // Detect a step: if either side suspended, every new sample is off
+        // the fitted line by roughly the suspended duration. Old buckets
+        // would otherwise poison the envelope for up to the full 64 s window
+        // while the scheduler keeps playing to the stale estimate.
+        if let Some(l) = self.line {
+            if (s.offset_ns() - l.eval(s.local_mid() as f64)).abs() > STEP_NS {
+                self.step_run += 1;
+                if self.step_run >= STEP_RUN {
+                    self.reset();
+                } else {
+                    // Not a confirmed step yet; don't feed it into the
+                    // buckets either, or a real step would pollute the
+                    // envelope before the counter trips.
+                    return;
+                }
+            } else {
+                self.step_run = 0;
+            }
         }
         self.stats.samples += 1;
         let id = s.local_mid().div_euclid(self.bucket_ns);
@@ -332,5 +366,57 @@ mod tests {
         assert!(err.abs() < 50_000.0, "offset error {err} ns");
         let back = c.remote_to_local(c.local_to_remote(local).unwrap()).unwrap();
         assert!((back - local).abs() < 1.0);
+    }
+
+    /// After a clock step (one side suspended), the stale estimate must be
+    /// discarded within a few exchanges and the sync must converge again,
+    /// instead of waiting for the whole 64 s window to age out.
+    #[test]
+    fn recovers_from_clock_step() {
+        let mut rng = Rng::new(11);
+        let ppm = 30.0;
+        let offset = 500_000_000_000.0;
+        let step = 5_000_000_000.0; // remote clock jumped +5 s (suspend)
+        let mut c = ClockSync::new();
+        let mut local = 10_000_000_000.0f64;
+        let mut tick = |c: &mut ClockSync, local: f64, extra: f64| {
+            let d1 = 1_000_000.0 + rng.exp(2_000_000.0);
+            let d2 = 1_000_000.0 + rng.exp(2_000_000.0);
+            let remote = |l: f64| l * (1.0 + ppm * 1e-6) + offset + extra;
+            let t1 = local;
+            let t2 = remote(t1 + d1);
+            let t3 = t2 + 20_000.0;
+            let t4 = t1 + d1 + 20_000.0 / (1.0 + ppm * 1e-6) + d2;
+            c.add(ClockSample { t1: t1 as i64, t2: t2 as i64, t3: t3 as i64, t4: t4 as i64 });
+        };
+        for _ in 0..1200 {
+            tick(&mut c, local, 0.0);
+            local += 50_000_000.0;
+        }
+        assert!(c.is_ready());
+        // The step happens; the next exchanges are all off the fit by ~5 s.
+        for _ in 0..STEP_RUN {
+            tick(&mut c, local, step);
+            local += 50_000_000.0;
+        }
+        assert!(!c.is_ready(), "stale estimate survived a clock step");
+        // A lone one-off spike must not reset a good estimate.
+        let mut c2 = ClockSync::new();
+        let mut local2 = 10_000_000_000.0f64;
+        for _ in 0..1200 {
+            tick(&mut c2, local2, 0.0);
+            local2 += 50_000_000.0;
+        }
+        tick(&mut c2, local2, step);
+        assert!(c2.is_ready(), "single spike wrongly reset the estimate");
+        // Reconverge after the step.
+        for _ in 0..1200 {
+            tick(&mut c, local, step);
+            local += 50_000_000.0;
+        }
+        assert!(c.is_ready());
+        let remote_now = |l: f64| l * (1.0 + ppm * 1e-6) + offset + step;
+        let err = c.local_to_remote(local).unwrap() - remote_now(local);
+        assert!(err.abs() < 50_000.0, "offset error after step {err} ns");
     }
 }

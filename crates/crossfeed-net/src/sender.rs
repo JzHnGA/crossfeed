@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossfeed_audio::{capture_channel, now_ns, CaptureRx, Route, Transport};
+use crossfeed_audio::{capture_channel, now_ns, CaptureRx, CaptureTx, Route, Transport};
+use crossfeed_audio::sleep::{inhibit_sleep, SleepGuard};
 use crossfeed_core::packet::{is_sealed, AudioPacket, Codec, Message, Report, REJECT_RATE_LIMIT};
 use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ReceiverConfig, ReceiverStats, Sender};
@@ -24,6 +25,19 @@ use crate::secure::{answer_pairing, new_code, Opener, Sealer, MAX_PAIR_ATTEMPTS}
 use crate::{sock, Error};
 
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a timed-out receiver's keys are kept so it can resume after a
+/// suspend without pairing again. The replay counters on both sides stand
+/// still while the receiver sleeps, so the old session stays valid.
+const STALE_GRACE: Duration = Duration::from_secs(30 * 60);
+
+/// A peer that stopped answering, kept for [`STALE_GRACE`] in case it comes
+/// back (suspend/resume, Wi-Fi roaming).
+struct StalePeer {
+    opener: Opener,
+    peer: Peer,
+    since: Instant,
+}
 
 pub struct SenderOptions {
     pub name: String,
@@ -96,6 +110,8 @@ pub struct SenderHandle {
     auto_delay: AtomicBool,
     delay_reason: Mutex<String>,
     _advert: Option<Advert>,
+    /// Keep this machine awake for the lifetime of the session.
+    _sleep: SleepGuard,
     pub session: u32,
     pub port: u16,
     pub code: String,
@@ -158,10 +174,11 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
             let mut buf = [0u8; 2048];
             let (mut plain, mut out, mut sealed) = (Vec::new(), Vec::with_capacity(128), Vec::with_capacity(1600));
             let mut openers: HashMap<SocketAddr, Opener> = HashMap::new();
+            let mut stale: HashMap<SocketAddr, StalePeer> = HashMap::new();
             let mut attempts: HashMap<IpAddr, VecDeque<Instant>> = HashMap::new();
             while !shared.stop.load(Ordering::Relaxed) {
                 let Ok((n, from)) = socket.recv_from(&mut buf) else {
-                    prune(&shared, &mut openers);
+                    prune(&shared, &mut openers, &mut stale);
                     continue;
                 };
                 let t2 = now_ns();
@@ -202,7 +219,24 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                     continue;
                 }
 
-                let Some(opener) = openers.get_mut(&from) else { continue };
+                let Some(opener) = openers.get_mut(&from) else {
+                    // Unknown session: maybe a peer that timed out while it
+                    // was suspended. Its counters stood still, so the old
+                    // opener can still unseal its datagrams — revive it.
+                    let Some(s) = stale.get_mut(&from) else { continue };
+                    if !s.opener.open(dgram, &mut plain) || Message::decode(&plain).is_err() {
+                        continue;
+                    }
+                    let s = stale.remove(&from).unwrap();
+                    let mut peer = s.peer;
+                    eprintln!("+ receiver {} ({from}) is back", peer.name);
+                    peer.last_seen = Instant::now();
+                    shared.peers.lock().unwrap().insert(from, peer);
+                    openers.insert(from, s.opener);
+                    // This datagram is consumed; the next one (25 ms later,
+                    // or the 1 s Subscribe) takes the normal path.
+                    continue;
+                };
                 if !opener.open(dgram, &mut plain) {
                     continue;
                 }
@@ -268,7 +302,9 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                         Some(rx) => match rx.pop(&mut block) {
                             Some(i) => i,
                             None => {
-                                *cal = None;
+                                // The calibration feeder owns this source and
+                                // removes it when the train is done; a
+                                // momentarily empty queue is not the end.
                                 std::thread::sleep(Duration::from_millis(1));
                                 continue;
                             }
@@ -329,6 +365,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         auto_delay: AtomicBool::new(true),
         delay_reason: Mutex::new(String::new()),
         _advert: advert,
+        _sleep: inhibit_sleep(),
         session,
         port,
         code,
@@ -336,17 +373,54 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     })
 }
 
-fn prune(shared: &Shared, openers: &mut HashMap<SocketAddr, Opener>) {
-    shared.peers.lock().unwrap().retain(|addr, p| {
-        let keep = p.last_seen.elapsed() < PEER_TIMEOUT;
-        if !keep {
-            if p.subscribed {
-                eprintln!("- receiver {} ({addr}) timed out", p.name);
-            }
-            openers.remove(addr);
+/// Feed `train` (interleaved, `channels`) into `tx` in 10 ms chunks, paced
+/// against the wall clock so the first frame is captured at `start_ns`. The
+/// capture ring buffer holds only 2 s — shorter than the train — so the
+/// whole train cannot be queued at once, and pacing also keeps packet
+/// cadence normal instead of bursting seconds of audio at the receivers.
+fn feed_clicks(rate: u32, channels: usize, train: &[f32], start_ns: i64, mut tx: CaptureTx) {
+    let chunk = (rate as usize / 100).max(1); // 10 ms
+    let total = train.len() / channels;
+    let mut made = 0usize;
+    while made < total {
+        let due = ((now_ns() - start_ns) as f64 * rate as f64 / 1e9) as i64;
+        // Stay up to 100 ms ahead of real time; the 2 s buffer absorbs the rest.
+        while made < total && (made as i64) < due + rate as i64 / 10 {
+            let n = chunk.min(total - made);
+            let ts = start_ns + (made as f64 * 1e9 / rate as f64).round() as i64;
+            tx.push(&train[made * channels..(made + n) * channels], ts);
+            made += n;
         }
-        keep
-    });
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn prune(
+    shared: &Shared,
+    openers: &mut HashMap<SocketAddr, Opener>,
+    stale: &mut HashMap<SocketAddr, StalePeer>,
+) {
+    let mut peers = shared.peers.lock().unwrap();
+    let gone: Vec<SocketAddr> =
+        peers.iter().filter(|(_, p)| p.last_seen.elapsed() >= PEER_TIMEOUT).map(|(a, _)| *a).collect();
+    for addr in gone {
+        let Some(p) = peers.remove(&addr) else { continue };
+        if p.subscribed {
+            eprintln!("- receiver {} ({addr}) timed out", p.name);
+        }
+        // Keep the session around for a while: a suspended receiver wakes
+        // up with intact keys and counters and can resume without pairing
+        // again. Peers that never subscribed are not worth reviving.
+        if p.subscribed {
+            if let Some(opener) = openers.remove(&addr) {
+                stale.insert(addr, StalePeer { opener, peer: p, since: Instant::now() });
+            }
+        } else {
+            openers.remove(&addr);
+        }
+    }
+    drop(peers);
+    stale.retain(|_, s| s.since.elapsed() < STALE_GRACE);
 }
 
 /// A device to calibrate: `None` is this machine's own speakers.
@@ -584,12 +658,9 @@ impl SenderHandle {
     /// The device with the largest delay becomes the reference (offset 0).
     pub fn run_calibration(&self, devices: &[CalibrationDevice]) -> Result<Vec<CalibrationOutcome>, Error> {
         use crossfeed_core::calibrate;
-        use std::time::Duration;
 
         const CLICKS: usize = 6;
         const LEAD_NS: i64 = 300_000_000;
-        let rate = self.shared.rate;
-        let channels = self.shared.channels as usize;
         let mic_duration = Duration::from_secs_f64(CLICKS as f64 * calibrate::CLICK_INTERVAL_S + 1.0);
 
         // Remember current volumes (and offsets) to restore afterwards.
@@ -609,55 +680,9 @@ impl SenderHandle {
             let _ = self.set_peer_volume(*a, 0.0, true);
         }
 
-        let template = calibrate::click_template(rate);
-        let mut results: Vec<(CalibrationDevice, f64)> = Vec::new();
-
-        for dev in devices {
-            // Unmute only this device.
-            match dev.addr {
-                None => self.set_local_volume(1.0, false),
-                Some(a) => {
-                    let _ = self.set_peer_volume(a, 1.0, false);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(150));
-
-            // Start the microphone, then inject the click train.
-            let (cal_tx, cal_rx) = capture_channel(rate, channels);
-            *self.shared.calibration_source.lock().unwrap() = Some(cal_rx);
-            let mic = crossfeed_audio::mic::capture(mic_duration)?;
-            self.shared.calibration_source.lock().unwrap().take();
-
-            let first_capture_ns = now_ns() + LEAD_NS;
-            let mut tx = cal_tx;
-            let train = calibrate::click_train(rate, CLICKS);
-            tx.push(&train, first_capture_ns);
-
-            let delay = match dev.addr {
-                None => {
-                    let offset_ns = self.local_offset_ns.load(Ordering::Relaxed);
-                    // Scheduler target = capture + shared_delay + offset.
-                    let expected_first_ns = first_capture_ns + self.shared.target_delay_ns.load(Ordering::Relaxed) + offset_ns;
-                    let expected_first = (expected_first_ns - mic.start_ns) as f64 * rate as f64 / 1e9;
-                    calibrate::detect_delay(&mic.samples, rate, &template, expected_first, CLICKS)
-                }
-                Some(addr) => {
-                    let offset_ns = self
-                        .shared
-                        .peers
-                        .lock()
-                        .unwrap()
-                        .get(&addr)
-                        .and_then(|p| p.report.as_ref())
-                        .map(|r| r.user_offset_ms as f64 * 1e6)
-                        .unwrap_or(0.0) as i64;
-                    let expected_first_ns = first_capture_ns + self.shared.target_delay_ns.load(Ordering::Relaxed) + offset_ns;
-                    let expected_first = (expected_first_ns - mic.start_ns) as f64 * rate as f64 / 1e9;
-                    calibrate::detect_delay(&mic.samples, rate, &template, expected_first, CLICKS)
-                }
-            };
-            results.push((dev.clone(), delay.unwrap_or(f64::NAN)));
-        }
+        // Measure each device in turn. Volumes are restored no matter how
+        // this returns (e.g. no microphone).
+        let measured = self.measure_devices(devices, CLICKS, LEAD_NS, mic_duration);
 
         // Restore volumes.
         if let Some((v, m)) = local_vol {
@@ -668,6 +693,8 @@ impl SenderHandle {
                 let _ = self.set_peer_volume(*a, *vol, *m);
             }
         }
+
+        let results = measured?;
 
         // Align to the slowest measured device.
         let max_delay = results.iter().map(|(_, d)| *d).filter(|d| d.is_finite()).fold(f64::MIN, f64::max);
@@ -698,6 +725,79 @@ impl SenderHandle {
             });
         }
         Ok(out)
+    }
+
+    /// Play the click train through one device at a time and listen. Every
+    /// other device is (re)muted for each measurement, the train is fed in
+    /// real time so the clicks are actually playing while the mic records,
+    /// and detection runs at the microphone's own sample rate.
+    fn measure_devices(
+        &self,
+        devices: &[CalibrationDevice],
+        clicks: usize,
+        lead_ns: i64,
+        mic_duration: Duration,
+    ) -> Result<Vec<(CalibrationDevice, f64)>, Error> {
+        use crossfeed_core::calibrate;
+        let rate = self.shared.rate;
+        let channels = self.shared.channels as usize;
+        let mut results = Vec::new();
+        for dev in devices {
+            // Unmute only this device (everything else stays silent).
+            match dev.addr {
+                None => self.set_local_volume(1.0, false),
+                Some(a) => {
+                    let _ = self.set_peer_volume(a, 1.0, false);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(150));
+
+            // Schedule the train first, then start the microphone: the
+            // clicks must be playing while the mic is recording.
+            let (cal_tx, cal_rx) = capture_channel(rate, channels);
+            let first_capture_ns = now_ns() + lead_ns;
+            *self.shared.calibration_source.lock().unwrap() = Some(cal_rx);
+            let train = calibrate::click_train(rate, clicks);
+            let feeder = std::thread::Builder::new()
+                .name("cf-cal-feed".into())
+                .spawn(move || feed_clicks(rate, channels, &train, first_capture_ns, cal_tx))
+                .map_err(|e| Box::new(e) as Error)?;
+            let mic_res = crossfeed_audio::mic::capture(mic_duration);
+            self.shared.calibration_source.lock().unwrap().take();
+            let _ = feeder.join();
+            let mic = mic_res?;
+
+            let offset_ns = match dev.addr {
+                None => self.local_offset_ns.load(Ordering::Relaxed),
+                Some(addr) => self
+                    .shared
+                    .peers
+                    .lock()
+                    .unwrap()
+                    .get(&addr)
+                    .and_then(|p| p.report.as_ref())
+                    .map(|r| r.user_offset_ms as f64 * 1e6)
+                    .unwrap_or(0.0) as i64,
+            };
+            // Scheduler target = capture + shared_delay + offset. The
+            // microphone may run at a different rate than the engine, so
+            // both the template and the expected position use its rate.
+            let mic_rate = mic.sample_rate;
+            let expected_first_ns = first_capture_ns + self.shared.target_delay_ns.load(Ordering::Relaxed) + offset_ns;
+            let expected_first = (expected_first_ns - mic.start_ns) as f64 * mic_rate as f64 / 1e9;
+            let template = calibrate::click_template(mic_rate);
+            let delay = calibrate::detect_delay(&mic.samples, mic_rate, &template, expected_first, clicks);
+            results.push((dev.clone(), delay.unwrap_or(f64::NAN)));
+
+            // Mute this device again before measuring the next one.
+            match dev.addr {
+                None => self.set_local_volume(0.0, true),
+                Some(a) => {
+                    let _ = self.set_peer_volume(a, 0.0, true);
+                }
+            }
+        }
+        Ok(results)
     }
 
     pub fn target_delay_ns(&self) -> i64 {
