@@ -47,6 +47,17 @@ docs/design             The UI style guide this app follows
    64-bit counter nonce and is checked against a 1024-entry replay window.
 6. **Manual offset** — per-device trim in 0.1 ms steps cancels latency a device
    does not report (Bluetooth, AV receivers). Mic calibration comes in milestone 5.
+7. **Suspend resilience** — while a session is live the app asks the OS not to
+   sleep (`SetThreadExecutionState` with away mode on Windows, `caffeinate` on
+   macOS). If a machine still sleeps (low battery, modern standby), both sides
+   recover on their own: the receiver notices the wall-clock gap and resets
+   its clock fit and loss tracker immediately; samples that disagree with the
+   fit by >100 ms three times in a row reset it from the sender side too
+   (re-lock in ~1–2 s instead of up to 64 s). The sender keeps a departed
+   receiver's session keys for 30 minutes, so a woken receiver resumes
+   without pairing again. Known limit: on Windows the loopback capture
+   stream is not restarted after a sleep — if the sender slept, restart the
+   session on the sender.
 
 ## Measured accuracy (simulator)
 
@@ -145,7 +156,9 @@ device; the diagnostics band shows each one's sync error over the last 60 s
 — the engine's own estimate, labelled as such. Offsets apply immediately,
 reach remote receivers over the encrypted channel, and are remembered per
 device name. Every device has a volume slider and mute (remote receivers are
-controlled from the sender's screen; gain = volume²) and a live 24-band
+controlled from the sender's screen; gain = volume²), and a master fader in
+the rail scales every device together — the per-device balance is kept, so
+dragging the master back up restores it — and a live 24-band
 spectrum of what it is actually playing; the sender node shows the source
 spectrum and holds this device's own speakers. Drag devices (and the listener
 marker) to where they physically are; with **Room L / R** on, a device left of

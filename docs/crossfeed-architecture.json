@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Crossfeed 多设备音频同步架构",
+    "locale": "zh-CN",
+    "output": "crossfeed-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/JzHnGA/crossfeed.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "ceadd3ef11389732a743dda175a0e930ae7716ea"
+    },
+    "viewBox": [1150, 660],
+    "views": [
+      { "id": "audio-path", "label": "音频主链路", "focus": ["capture", "senderCore", "netSender", "lan", "netReceiver", "receiverCore", "output"], "note": "从系统音频采集到对端扬声器出声:5 ms 一包,全程带发送端时钟时间戳。" },
+      { "id": "sync-and-security", "label": "同步与安全", "focus": ["netSender", "lan", "netReceiver", "clock", "receiverCore"], "note": "SPAKE2 配对、ChaCha20-Poly1305 加密、NACK 补发,以及 ClockSync 的时钟映射如何喂给调度器。" },
+      { "id": "control-plane", "label": "控制面", "focus": ["ui", "tauri", "cli", "netSender", "netReceiver"], "note": "Svelte 界面经 Tauri commands 驱动 live.rs 会话 actor;CLI 直连同一套引擎。" }
+    ]
+  },
+  "components": [
+    { "id": "ui", "type": "frontend", "label": "控制界面", "sublabel": "Tauri 2 + Svelte 5", "pos": [40, 60], "size": [170, 64],
+      "sources": [{ "path": "app/src/App.svelte", "label": "App.svelte" }] },
+    { "id": "cli", "type": "frontend", "label": "crossfeed-cli", "sublabel": "send / receive / measure / sim", "pos": [520, 60], "size": [200, 64],
+      "sources": [{ "path": "crates/crossfeed-cli/src/main.rs", "label": "main.rs" }] },
+    { "id": "hal", "type": "external", "label": "HAL 虚拟输出设备", "sublabel": "macOS AudioServerPlugIn", "pos": [40, 190], "size": [200, 64], "tag": "编译通过 · 未加载实测" },
+    { "id": "tauri", "type": "backend", "label": "live.rs 会话 actor", "sublabel": "app/src-tauri · 单线程拥有音频流", "pos": [260, 190], "size": [170, 64],
+      "sources": [{ "path": "app/src-tauri/src/live.rs", "label": "live.rs" }] },
+    { "id": "capture", "type": "backend", "label": "系统音频采集", "sublabel": "process tap / WASAPI loopback", "pos": [40, 400], "size": [150, 72],
+      "sources": [{ "path": "crates/crossfeed-audio/src/mac_tap.rs", "label": "mac_tap.rs" }, { "path": "crates/crossfeed-audio/src/win_loopback.rs", "label": "win_loopback.rs" }] },
+    { "id": "senderCore", "type": "backend", "label": "Sender", "sublabel": "crossfeed-core · pts_ns 时间戳", "pos": [268, 400], "size": [150, 72],
+      "sources": [{ "path": "crates/crossfeed-core/src/sender.rs", "label": "sender.rs" }] },
+    { "id": "netSender", "type": "backend", "label": "发送会话", "sublabel": "crossfeed-net · 配对 + 加密", "pos": [504, 400], "size": [150, 72],
+      "sources": [{ "path": "crates/crossfeed-net/src/sender.rs", "label": "sender.rs" }, { "path": "crates/crossfeed-net/src/secure.rs", "label": "secure.rs" }] },
+    { "id": "lan", "type": "messagebus", "label": "局域网", "sublabel": "UDP :47800 · mDNS 发现", "pos": [714, 392], "size": [150, 88] },
+    { "id": "netReceiver", "type": "backend", "label": "接收会话", "sublabel": "crossfeed-net · 解密 / NACK", "pos": [904, 400], "size": [160, 72],
+      "sources": [{ "path": "crates/crossfeed-net/src/receiver.rs", "label": "receiver.rs" }] },
+    { "id": "receiverCore", "type": "backend", "label": "Receiver + 调度器", "sublabel": "jitter buffer · sinc 重采样", "pos": [904, 230], "size": [160, 72],
+      "sources": [{ "path": "crates/crossfeed-core/src/receiver.rs", "label": "receiver.rs" }] },
+    { "id": "output", "type": "backend", "label": "音频输出", "sublabel": "cpal · 跟随系统默认设备", "pos": [904, 60], "size": [160, 64],
+      "sources": [{ "path": "crates/crossfeed-audio/src/output.rs", "label": "output.rs" }] },
+    { "id": "clock", "type": "backend", "label": "ClockSync", "sublabel": "向调度器输出 offset + drift", "pos": [904, 520], "size": [160, 72],
+      "sources": [{ "path": "crates/crossfeed-core/src/clock.rs", "label": "clock.rs" }] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "发送设备 · macOS / Windows", "wraps": ["ui", "cli", "tauri", "hal", "capture", "senderCore", "netSender"] },
+    { "kind": "region", "label": "接收设备 · macOS / Windows / iOS", "wraps": ["netReceiver", "receiverCore", "output", "clock"] }
+  ],
+  "connections": [
+    { "id": "capture-to-sender", "from": "capture", "to": "senderCore", "label": "5 ms 音频帧", "variant": "emphasis" },
+    { "id": "sender-to-netsend", "from": "senderCore", "to": "netSender", "label": "带 pts_ns 的包", "variant": "emphasis" },
+    { "id": "netsend-to-lan", "from": "netSender", "to": "lan", "label": "加密 UDP", "variant": "emphasis" },
+    { "id": "lan-to-netrecv", "from": "lan", "to": "netReceiver", "variant": "emphasis" },
+    { "id": "netrecv-to-core", "from": "netReceiver", "to": "receiverCore", "label": "音频包", "variant": "emphasis" },
+    { "id": "core-to-output", "from": "receiverCore", "to": "output", "label": "按呈现时刻调度", "variant": "emphasis" },
+    { "id": "clock-exchange", "from": "netReceiver", "to": "clock", "label": "时间戳交换 ~40 Hz", "labelAt": [984, 486] },
+    { "id": "clock-to-core", "from": "clock", "to": "receiverCore", "fromSide": "right", "toSide": "right", "via": [[1114, 556], [1114, 266]] },
+    { "id": "nack-path", "from": "lan", "to": "netSender", "label": "NACK 补发", "variant": "dashed", "fromSide": "bottom", "toSide": "bottom", "via": [[789, 512], [579, 512]] },
+    { "id": "ui-to-tauri", "from": "ui", "to": "tauri", "label": "Tauri commands", "fromSide": "bottom", "toSide": "top", "via": [[125, 157], [345, 157]] },
+    { "id": "tauri-to-netsend", "from": "tauri", "to": "netSender", "label": "启动 / 控制会话", "variant": "dashed", "fromSide": "bottom", "toSide": "top", "via": [[345, 345], [579, 345]] },
+    { "id": "cli-to-netsend", "from": "cli", "to": "netSender", "label": "直连引擎", "variant": "dashed", "fromSide": "bottom", "toSide": "top" },
+    { "id": "hal-to-capture", "from": "hal", "to": "capture", "label": "localhost socket", "variant": "dashed", "fromSide": "bottom", "toSide": "top" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "共享时钟", "items": ["接收端与发送端 ~40 次/秒交换时间戳", "分别取前向 / 回程延迟的下包络,抗 Wi-Fi 排队", "线性拟合 offset + drift(ppm),全设备同步误差 < 100 µs"] },
+    { "dot": "emerald", "title": "播放调度", "items": ["帧目标时刻 = pts + 共享延迟(默认 200 ms)+ 手动 offset", "sinc 重采样微调读速 ≤1000 ppm,不丢不重样本", "大偏差带淡入淡出重新对位"] },
+    { "dot": "violet", "title": "配对与加密", "items": ["6 位配对码 + SPAKE2:无法离线爆破,每次握手仅一次在线猜测", "HKDF 每方向派生一把 ChaCha20-Poly1305 密钥", "64 位计数 nonce + 1024 项重放窗口"] },
+    { "dot": "amber", "title": "丢包恢复", "items": ["按序列号缺口精确 NACK,从发送端 5 s 历史补发", "200 ms 共享延迟 ≈ 50 倍 LAN 往返,短于延迟的中断可完全恢复"] }
+  ]
+}
