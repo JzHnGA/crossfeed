@@ -212,7 +212,7 @@
   {/if}
 
   {#if devices.length === 0}
-    <div class="empty" style:left="{rxDefault - NODE}px">
+    <div class="empty hatch" style:left="{rxDefault - NODE}px">
       <p class="empty-title">{emptyTitle}</p>
       <p class="empty-help">{emptyHelp}</p>
     </div>
@@ -325,10 +325,9 @@
     padding: 0 4px;
     display: grid;
     place-items: center;
-    border-radius: var(--ef-radius-pill);
     background: var(--control);
     color: var(--on-control);
-    font-family: var(--ef-font-latin);
+    font-family: var(--ef-font-ui);
     font-size: 10px;
     font-weight: var(--ef-fw-bold);
     letter-spacing: 0.04em;
@@ -354,7 +353,6 @@
     height: 60px;
     background: var(--action);
     /* square = the device that owns the clock; receivers are round */
-    border-radius: var(--ef-radius-panel);
     box-shadow: inset 0 0 0 6px var(--surface-base), inset 0 0 0 8px var(--action);
   }
   .sender-label {
@@ -387,8 +385,7 @@
     background: transparent;
     text-align: left;
     cursor: grab;
-    border-radius: var(--ef-radius-pill);
-    transition: background var(--ef-dur-micro) var(--ef-ease-out), transform var(--ef-dur-micro) var(--ef-ease-out);
+    transition: background var(--ef-dur-micro) var(--ef-ease), transform var(--ef-dur-micro) var(--ef-ease);
   }
   .rx:hover { background: var(--texture); }
   .rx:active { transform: translateY(-50%) scale(var(--ef-scale-press)); }
@@ -397,7 +394,7 @@
     place-items: center;
     width: 44px;
     height: 44px;
-    border-radius: var(--ef-radius-round);
+    border-radius: 50%; /* receivers are round nodes; the sender is a square */
     background: var(--surface-raised);
     color: var(--text-strong);
     font-weight: var(--ef-fw-bold);
@@ -427,7 +424,6 @@
   .chip {
     padding: 0 6px;
     border: 1px solid var(--line-strong);
-    border-radius: var(--ef-radius-pill);
     font-size: var(--ef-fs-micro);
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -440,8 +436,11 @@
     top: 50%;
     transform: translateY(-50%);
     max-width: 320px;
+    padding: var(--ef-space-6);
+    border: 1px solid var(--line);
   }
-  .empty-title { margin: 0 0 4px; color: var(--text-strong); font-size: var(--ef-fs-title); font-weight: 600; }
+  .empty-title, .empty-help { background: var(--surface-base); padding: 2px 6px; }
+  .empty-title { display: inline-block; margin: 0 0 4px; color: var(--text-strong); font-size: var(--ef-fs-title); font-weight: var(--ef-fw-bold); }
   .empty-help { margin: 0; color: var(--text-muted); }
 
   .ghost {

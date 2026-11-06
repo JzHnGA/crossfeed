@@ -7,6 +7,7 @@
   import { live, startPolling, stopPolling, allDevices } from "../lib/live.svelte";
   import { liveApi } from "../lib/api";
   import { t, crumb } from "../lib/i18n.svelte";
+  import { scramble } from "../lib/scramble";
 
   let running = $state(false);
   let error = $state("");
@@ -20,6 +21,9 @@
     return () => stopPolling();
   });
 
+  // Calibration finished: the accent passes through the button once.
+  let justDone = $state(false);
+
   async function calibrate() {
     if (running) return;
     running = true;
@@ -28,6 +32,8 @@
     try {
       results = await liveApi.calibrate();
       await new Promise((r) => setTimeout(r, 300));
+      justDone = true;
+      setTimeout(() => (justDone = false), 700);
     } catch (e) {
       error = String(e);
     } finally {
@@ -41,15 +47,18 @@
     <h2 class="crumb">{crumb("nav.calibration")}</h2>
     <span class="sub">{t("cal.help")}</span>
   </header>
+  <div class="tri" aria-hidden="true"><i></i><i></i><i></i></div>
 
   {#if role !== "sender"}
-    <div class="empty">
-      <p class="empty-title">{t("cal.needsSender")}</p>
-      <p class="empty-help">{t("cal.needsSenderHelp")}</p>
+    <div class="empty hatch">
+      <div class="empty-inner">
+        <p class="empty-title">{t("cal.needsSender")}</p>
+        <p class="empty-help">{t("cal.needsSenderHelp")}</p>
+      </div>
     </div>
   {:else}
     <div class="panel">
-      <p class="lede">{t("cal.how")}</p>
+      <p class="lede"><span class="marker stroke">{t("cal.how")}</span></p>
       <ol class="steps">
         <li>{t("cal.step1")}</li>
         <li>{t("cal.step2")}</li>
@@ -57,15 +66,15 @@
       </ol>
 
       <ul class="devices">
-        {#each devices as d (d.id)}
-          <li>
+        {#each devices as d, i (d.id)}
+          <li class="come" style:--i={i}>
             <span class="idx num">{d.name === live.status?.local?.name ? "◼" : "●"}</span>
             <span class="name mono">{d.name}</span>
             {#if results.length}
               {@const r = results.find((x) => x.name === d.name)}
               <span class="res">
                 {#if r?.status === "ok"}
-                  <span class="num">{r.measuredDelayMs.toFixed(1)} ms</span>
+                  <span class="num" use:scramble>{r.measuredDelayMs.toFixed(1)} ms</span>
                   <Readout value={(r.offsetMs >= 0 ? "+" : "") + r.offsetMs.toFixed(1)} unit="ms" size="sm" />
                 {:else}
                   <span class="muted">{t("cal.notHeard")}</span>
@@ -82,8 +91,8 @@
         <p class="error" role="alert"><strong>{t("error.generic")}</strong>{error}</p>
       {/if}
 
-      <button class="primary" onclick={calibrate} disabled={running || devices.length === 0} aria-busy={running}>
-        <span class="icon" aria-hidden="true">{#if running}<span class="spin"></span>{:else}◎{/if}</span>
+      <button class="btn go big primary" class:done={justDone} onclick={calibrate} disabled={running || devices.length === 0} aria-busy={running}>
+        <span aria-hidden="true">◎</span>
         {running ? t("cal.running") : t("cal.start")}
       </button>
     </div>
@@ -95,30 +104,26 @@
   .head { display: flex; align-items: baseline; gap: var(--ef-space-4); flex-wrap: wrap; }
   .head h2 { margin: 0; }
   .sub { font-size: var(--ef-fs-caption); color: var(--text-muted); max-width: 56ch; }
-  .empty { margin-top: var(--ef-space-8); }
-  .empty-title { margin: 0 0 4px; font-size: var(--ef-fs-title); font-weight: 600; }
-  .empty-help { margin: 0; color: var(--text-muted); max-width: 56ch; }
+
+  /* Empty state: hatched frame, the sentence sits on a paper island */
+  .empty { margin-top: var(--ef-space-4); padding: var(--ef-space-12) var(--ef-space-8); border: 1px solid var(--line); }
+  .empty-inner { max-width: 56ch; padding: var(--ef-space-4); background: var(--surface-panel); }
+  .empty-title { margin: 0 0 4px; font-size: var(--ef-fs-title); font-weight: var(--ef-fw-bold); color: var(--text-strong); }
+  .empty-help { margin: 0; color: var(--text-muted); }
 
   .panel { display: flex; flex-direction: column; gap: var(--ef-space-6); max-width: 560px; }
   .lede { margin: 0; color: var(--text); }
-  .steps { margin: 0; padding-left: 20px; color: var(--text-muted); display: grid; gap: 4px; }
+  .steps { margin: 0; padding-left: 24px; color: var(--text-muted); display: grid; gap: 4px; }
+  .steps li::marker { font-family: var(--ef-font-ui); font-stretch: var(--ef-wide); font-weight: var(--ef-fw-semibold); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
-  .devices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-  .devices li { display: flex; align-items: center; gap: var(--ef-space-3); padding: var(--ef-space-3); background: var(--surface-panel); border-radius: var(--ef-radius-panel); }
+  /* Device results: record rows, hairline separation, not cards */
+  .devices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .devices li { display: flex; align-items: center; gap: var(--ef-space-3); padding: var(--ef-space-3) var(--ef-space-2); }
+  .devices li + li { border-top: 1px solid var(--line); }
   .idx { width: 24px; text-align: center; color: var(--text-muted); }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .res { display: flex; gap: var(--ef-space-4); align-items: center; }
   .muted { color: var(--text-muted); font-size: var(--ef-fs-caption); }
 
-  .error { margin: 0; padding: var(--ef-space-3); border-left: var(--ef-accent-bar) solid var(--critical); background: var(--critical-tint); font-size: var(--ef-fs-caption); }
-  .error strong { display: block; color: var(--critical-text); }
-
-  .primary { align-self: flex-start; display: flex; align-items: center; gap: var(--ef-space-3); height: 48px; padding: 0 var(--ef-space-6) 0 6px; border: 0; border-radius: var(--ef-radius-pill); background: var(--action); color: var(--on-action); font-size: var(--ef-fs-body); font-weight: var(--ef-fw-bold); cursor: pointer; transition: transform var(--ef-dur-micro) var(--ef-ease-out); }
-  .primary:hover:not(:disabled) { filter: brightness(1.05); }
-  .primary:active:not(:disabled) { transform: scale(var(--ef-scale-press)); }
-  .primary:disabled { opacity: 0.55; cursor: not-allowed; }
-  .primary[aria-busy="true"] { cursor: progress; opacity: 0.85; }
-  .icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--ef-radius-round); background: var(--on-action); color: var(--action); }
-  .spin { width: 14px; height: 14px; border: 2px solid var(--action); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+  .primary { align-self: flex-start; }
 </style>

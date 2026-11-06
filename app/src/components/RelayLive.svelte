@@ -6,6 +6,7 @@
   import { live, scan, startSend, join, stop, setDelay, setAutoDelay, delaySync, setAutoConnect, forgetSender } from "../lib/live.svelte";
   import { session } from "../lib/session.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
+  import { scramble } from "../lib/scramble";
 
   let role = $derived(live.status?.role ?? "idle");
   let senders = $derived(live.peers.filter((p) => p.role === "sender"));
@@ -28,7 +29,7 @@
 {:else if role === "sender" && live.status}
   <section class="code-block" aria-label={t("live.code")}>
     <span class="label">{t("live.code")}</span>
-    <span class="code num" aria-live="polite">{code.slice(0, 3)}<span class="gap"></span>{code.slice(3)}</span>
+    <span class="code num" aria-live="polite" use:scramble={code}>{code.slice(0, 3)} {code.slice(3)}</span>
     <p class="help">{t("live.codeHelp")}</p>
   </section>
   <dl class="kv">
@@ -40,6 +41,9 @@
     <dt>{t("live.output")}</dt><dd>{live.status.localOutput ?? "—"}</dd>
     <dt>{t("live.resent")}</dt><dd class="num">{live.status.retransmits}</dd>
   </dl>
+  {#if live.status.captureError}
+    <p class="error" role="alert"><strong>{t("live.captureError")}</strong>{live.status.captureError}</p>
+  {/if}
   <div class="field">
     <span class="label row">
       <label for="ldelay">{t("relay.target")}</label>
@@ -133,19 +137,19 @@
 {#if !live.notTauri}
   {#if role === "idle"}
     {#if live.tab === "send"}
-      <button class="primary" onclick={() => startSend(session.targetDelayMs)} disabled={live.busy} aria-busy={live.busy}>
-        <span class="icon" aria-hidden="true">{#if live.busy}<span class="spin"></span>{:else}▶{/if}</span>
+      <button class="btn go big primary" onclick={() => startSend(session.targetDelayMs)} disabled={live.busy} aria-busy={live.busy}>
+        <span aria-hidden="true">▶</span>
         {live.busy ? t("live.starting") : t("live.start")}
       </button>
     {:else}
-      <button class="primary" onclick={join} disabled={live.busy || !canJoin} aria-busy={live.busy}>
-        <span class="icon" aria-hidden="true">{#if live.busy}<span class="spin"></span>{:else}▶{/if}</span>
+      <button class="btn go big primary" onclick={join} disabled={live.busy || !canJoin} aria-busy={live.busy}>
+        <span aria-hidden="true">▶</span>
         {live.busy ? t("live.joining") : t("live.join")}
       </button>
     {/if}
   {:else}
-    <button class="primary" onclick={stop} disabled={live.busy}>
-      <span class="icon" aria-hidden="true">■</span>
+    <button class="btn go big primary" onclick={stop} disabled={live.busy}>
+      <span aria-hidden="true">■</span>
       {role === "sender" ? t("live.stop") : t("live.leave")}
     </button>
   {/if}
@@ -161,47 +165,57 @@
   .ends { display: flex; justify-content: space-between; font-size: var(--ef-fs-micro); letter-spacing: var(--ef-tracking-label); text-transform: uppercase; color: var(--text-muted); }
   .auto { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--text); }
   .auto input { accent-color: var(--text-strong); margin: 0; }
-  .remembered { display: flex; align-items: center; gap: var(--ef-space-2); padding: var(--ef-space-2) var(--ef-space-3); background: var(--surface-base); border-radius: var(--ef-radius-pill); font-size: var(--ef-fs-caption); }
-  .remembered .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--locked); flex: none; }
+  .remembered { display: flex; align-items: center; gap: var(--ef-space-2); padding: var(--ef-space-2) var(--ef-space-3); background: var(--surface-base); border: 1px solid var(--line); font-size: var(--ef-fs-caption); }
+  .remembered .dot { width: 8px; height: 8px; background: var(--locked); flex: none; }
   .remembered .r-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
   .remembered .link { text-decoration: underline; }
   .raised { margin: 0; font-size: var(--ef-fs-caption); color: var(--text); border-left: var(--ef-accent-bar) solid var(--warn); padding-left: var(--ef-space-2); overflow-wrap: anywhere; }
   .radio { display: flex; align-items: center; gap: var(--ef-space-2); min-height: 32px; cursor: pointer; }
   .radio input { accent-color: var(--text-strong); }
 
-  .seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--surface-base); border-radius: var(--ef-radius-pill); padding: 3px; }
-  .seg button { height: 32px; border: 0; border-radius: var(--ef-radius-pill); background: transparent; color: var(--text-muted); font-weight: var(--ef-fw-medium); cursor: pointer; }
-  .seg button.on { background: var(--control); color: var(--on-control); }
+  /* Segmented control: square ink frame, current segment = ink block */
+  .seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line-strong); padding: 2px; gap: 2px; }
+  .seg button { height: 32px; border: 0; background: transparent; color: var(--text-muted); font-size: var(--ef-fs-caption); font-weight: var(--ef-fw-medium); letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; }
+  .seg button:hover { color: var(--text-strong); }
+  .seg button.on { background: var(--control); color: var(--on-control); font-weight: var(--ef-fw-bold); }
 
-  .code-block { display: flex; flex-direction: column; gap: 4px; border-left: var(--ef-accent-bar) solid var(--selected); padding-left: var(--ef-space-3); }
-  .code { font-family: var(--ef-font-latin); font-size: 44px; font-weight: var(--ef-fw-bold); color: var(--text-strong); letter-spacing: 0.08em; line-height: 1; }
-  .code .gap { display: inline-block; width: 0.35em; }
+  .code-block { display: flex; flex-direction: column; gap: 4px; border-left: var(--ef-accent-bar) solid var(--trace); padding-left: var(--ef-space-3); }
+  .code { font-family: var(--ef-font-ui); font-stretch: var(--ef-wider); font-size: 44px; font-weight: var(--ef-fw-xbold); color: var(--text-strong); letter-spacing: 0.08em; line-height: 1; }
 
   .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px var(--ef-space-4); margin: 0; font-size: var(--ef-fs-caption); }
   .kv dt { color: var(--text-muted); }
   .kv dd { margin: 0; text-align: right; color: var(--text); overflow-wrap: anywhere; }
 
-  .peers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-  .peers button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: var(--ef-space-2) var(--ef-space-3); border: 0; background: var(--surface-base); border-radius: var(--ef-radius-panel); text-align: left; cursor: pointer; box-shadow: inset 0 0 0 1px transparent; }
-  .peers button:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .peers button.sel { box-shadow: inset var(--ef-accent-bar) 0 0 var(--selected), inset 0 0 0 1px var(--line-strong); }
+  /* Sender list: record rows, not cards — hairline separation, the picked
+     one gets the trace edge bar and shifts right */
+  .peers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .peers li + li { border-top: 1px solid var(--line); }
+  .peers li:first-child { border-top: 1px solid var(--line); }
+  .peers li:last-child { border-bottom: 1px solid var(--line); }
+  .peers button {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: var(--ef-space-2) var(--ef-space-3);
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    box-shadow: inset 0 0 0 0 var(--trace);
+    transition: box-shadow var(--ef-dur-micro) var(--ef-snap), transform var(--ef-dur-micro) var(--ef-snap), background var(--ef-dur-micro) var(--ef-ease);
+  }
+  .peers button:hover { background: var(--texture); box-shadow: inset var(--ef-accent-bar) 0 0 var(--trace); }
+  .peers button.sel { box-shadow: inset var(--ef-accent-bar) 0 0 var(--trace); transform: translateX(6px); }
   .pname { color: var(--text-strong); }
   .pmeta { font-size: var(--ef-fs-micro); color: var(--text-muted); }
   .link { border: 0; background: none; color: var(--text); text-decoration: underline; cursor: pointer; font-size: var(--ef-fs-caption); padding: 0; }
   .link:disabled { color: var(--text-muted); text-decoration: none; cursor: progress; }
-  .text { height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--ef-radius-panel); background: var(--surface-base); color: var(--text-strong); min-width: 0; }
+  .text { height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); background: var(--surface-base); color: var(--text-strong); min-width: 0; }
+  .text:focus-visible { outline: none; border-color: var(--text-strong); box-shadow: inset 0 -2px 0 var(--trace); }
   .code-in { font-size: 22px; letter-spacing: 0.2em; height: 48px; text-align: center; }
 
-  .error { margin: 0; padding: var(--ef-space-3); border-left: var(--ef-accent-bar) solid var(--critical); background: var(--critical-tint); font-size: var(--ef-fs-caption); overflow-wrap: anywhere; }
-  .error strong { display: block; color: var(--critical-text); }
-
-  .primary { margin-top: auto; display: flex; align-items: center; gap: var(--ef-space-3); height: 48px; padding: 0 var(--ef-space-6) 0 6px; border: 0; border-radius: var(--ef-radius-pill); background: var(--action); color: var(--on-action); font-size: var(--ef-fs-body); font-weight: var(--ef-fw-bold); letter-spacing: 0.04em; cursor: pointer; transition: transform var(--ef-dur-micro) var(--ef-ease-out), box-shadow var(--ef-dur-micro) var(--ef-ease-out); }
-  .primary:hover:not(:disabled) { filter: brightness(1.05); }
-  .primary:active:not(:disabled) { transform: scale(var(--ef-scale-press)); box-shadow: 0 0 0 2px var(--surface-panel), 0 0 0 4px var(--action); }
-  .primary:disabled { cursor: not-allowed; opacity: 0.55; }
-  .primary[aria-busy="true"] { cursor: progress; opacity: 0.85; }
-  .icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--ef-radius-round); background: var(--on-action); color: var(--action); font-size: 12px; }
-  .spin { width: 14px; height: 14px; border: 2px solid var(--action); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+  .primary { margin-top: auto; width: 100%; }
   @media (max-width: 760px) { .primary { position: sticky; bottom: var(--ef-space-3); } }
 </style>

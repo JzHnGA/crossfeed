@@ -32,7 +32,8 @@
     padding: 0 0.2em;
     margin: 0 -0.2em;
     color: var(--text-strong);
-    font-family: var(--ef-font-latin);
+    font-family: var(--ef-font-ui);
+    font-stretch: var(--ef-wide);
     font-weight: var(--ef-fw-semibold, 600);
     line-height: 1.1;
     isolation: isolate;
@@ -40,7 +41,7 @@
   .sm { font-size: var(--ef-fs-body); }
   .md { font-size: var(--ef-fs-title); }
   .lg { font-size: var(--ef-fs-heading); }
-  .hero { font-size: var(--ef-fs-hero); font-weight: var(--ef-fw-bold); letter-spacing: -0.01em; }
+  .hero { font-size: var(--ef-fs-hero); font-weight: var(--ef-fw-xbold); letter-spacing: -0.01em; }
   .u {
     font-size: 0.5em;
     font-weight: var(--ef-fw-medium);

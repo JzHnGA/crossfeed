@@ -1,47 +1,37 @@
 /*
  * Crossfeed design tokens
- * Source: docs/design/endfield-style-guide.html, section T (Design Tokens).
- * Raw palette values (--ef-*) are copied from the guide; colours there are
- * eyeballed samples and may be recalibrated. Components must use the ROLE
- * tokens further down, never raw --ef-* colours.
+ * Source: 终末地UI设计系统-交付包/endfield-ui-skill (references/tokens.md,
+ * palette-basefile.css), variant card:
+ *   accent #FFCB00 amber / paper neutral / cut standard / ground plain /
+ *   density standard / motion standard — dark-first, light as full second theme.
+ * Raw values (--ef-*) come from the kit; components must use the ROLE tokens
+ * further down, never raw --ef-* colours.
+ * Semantic extensions beyond the kit (product decisions):
+ *   --locked  green #AAD545 — in-sync ("confirmed", the tri-bar's third colour)
+ *   --data    blue  #4FBFFB — measured series in charts
+ *   --critical red          — over-limit sync error AND connection/run failures
  */
 
 :root {
-  /* ── Raw palette: bases and panels ── */
-  --ef-bg-void: #100f10;
-  --ef-bg: #171717;
-  --ef-panel: #1f1f1f;
-  --ef-panel-raised: #2f2f2f;
-  --ef-panel-side: #484847;
-  --ef-bg-night: #1e2935;
-  --ef-gray-mid: #848489;
-  --ef-gray-light: #aeabb4;
-  --ef-paper: #f0f0f0;
-  --ef-paper-guide: #e9e9e6;
-
-  /* ── Raw palette: text ── */
-  --ef-text-strong: #ffffff;
-  --ef-text: #dedede;
-  --ef-text-muted: #8a8a84;
-  --ef-text-on-light: #1a1a1a;
-  --ef-text-on-accent: #141414;
-
-  /* ── Raw palette: signal colours ── */
-  --ef-accent: #ffcb00;
-  --ef-success: #aad545;
-  --ef-success-dim: #96b34c;
-  --ef-info: #4fbffb;
-  --ef-critical: #c33e33; /* the one and only red */
-  --ef-critical-text-dark: #f0786c;
-  --ef-critical-tint: rgba(195, 62, 51, 0.18);
-  --ef-disabled: #5a5a57;
+  /* ── Raw palette: signal ── */
+  --ef-signal: #ffcb00; /* the one accent: here / clickable / needs attention */
+  --ef-on-signal: #141414;
+  --ef-tri-a: #c43df8; /* registration strip: magenta / signal / green */
+  --ef-tri-c: #aad545;
+  --ef-danger: #b3261e; /* red: over-limit and failures only */
+  --ef-danger-dark: #f0786c;
 
   /* ── Type ── */
+  --ef-font-ui: "Saira Variable", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --ef-font-latin: var(--ef-font-ui); /* legacy alias */
   --ef-font-cjk: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", sans-serif;
-  --ef-font-latin: "Barlow Semi Condensed", "DIN Alternate", var(--ef-font-cjk);
   --ef-font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --ef-wide: 112%; /* fields: numbers, dates, counts */
+  --ef-wider: 125%; /* eyebrows, uppercase micro labels, wordmarks */
   --ef-fs-micro: 10px;
+  --ef-fs-eyebrow: 11px;
   --ef-fs-caption: 12px;
+  --ef-fs-field: 13px;
   --ef-fs-body: 14px;
   --ef-fs-title: 18px;
   --ef-fs-heading: 24px;
@@ -49,8 +39,10 @@
   --ef-fs-index: 72px;
   --ef-fw-regular: 400;
   --ef-fw-medium: 500;
+  --ef-fw-semibold: 600;
   --ef-fw-bold: 700;
-  --ef-tracking-label: 0.12em;
+  --ef-fw-xbold: 800;
+  --ef-tracking-label: 0.14em;
   --ef-tracking-title: 0.06em;
 
   /* ── Space (4 px base) ── */
@@ -63,119 +55,128 @@
   --ef-space-12: 48px;
   --ef-gutter-screen: clamp(16px, 3vw, 56px);
 
-  /* ── Shape: radius carries meaning ── */
-  --ef-radius-none: 0;
-  --ef-radius-panel: 4px; /* panels, slots */
-  --ef-radius-stage: 12px; /* content stage */
-  --ef-radius-pill: 999px; /* actions */
-  --ef-radius-round: 50%; /* nodes, gauges */
+  /* ── Shape: radius is always 0. A cut corner means "pressable". ── */
+  --ef-cut: 7px; /* tags, chips, small controls */
+  --ef-cut-btn: 8px; /* buttons (0.5 rem) */
   --ef-border-hair: 1px;
   --ef-border: 1.5px;
   --ef-border-strong: 2px;
   --ef-accent-bar: 3px;
-  --ef-hatch: repeating-linear-gradient(-60deg, currentColor 0 2px, transparent 2px 6px);
+  --ef-hatch: repeating-linear-gradient(45deg, currentColor 0 1.5px, transparent 1.5px 6.5px);
 
-  /* ── Depth ── */
-  --ef-shadow-float: 0 16px 48px rgba(0, 0, 0, 0.45);
+  /* ── Depth: no soft shadows; the dim scrim is the only layer cue ── */
   --ef-backdrop-dim: rgba(10, 10, 10, 0.6);
-  --ef-backdrop-blur: 24px;
 
-  /* ── Motion: 200–400 ms, ease-out, never bounce ── */
+  /* ── Motion: short, hard, mechanical — three curves, 100–400 ms ── */
+  --ef-ease: cubic-bezier(0.2, 0.7, 0.1, 1); /* ordinary transitions */
+  --ef-snap: cubic-bezier(0.16, 1, 0.3, 1); /* appears, settles */
+  --ef-mech: cubic-bezier(0.7, 0, 0.2, 1); /* shutters, wipes, fills */
+  --ef-ease-out: var(--ef-ease); /* legacy alias */
+  --ef-ease-linear-flow: linear;
   --ef-dur-micro: 200ms;
   --ef-dur-panel: 280ms;
   --ef-dur-page: 400ms;
   --ef-dur-warn-sweep: 280ms;
   --ef-dur-crit-line: 400ms;
   --ef-dur-breathe: 2000ms;
-  --ef-scale-press: 0.98;
-  --ef-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --ef-ease-linear-flow: linear;
+  --ef-scale-press: 0.985;
 }
 
 /* ═════════════ ROLE TOKENS — DARK (default) ═════════════ */
 :root {
   color-scheme: dark;
-  --surface-void: var(--ef-bg-void);
-  --surface-base: var(--ef-bg);
-  --surface-panel: var(--ef-panel);
-  --surface-raised: var(--ef-panel-raised);
-  --surface-side: var(--ef-panel-side);
-  --line: #333330;
-  --line-strong: #4a4a46;
+  --surface-void: #161616; /* command bar stays dark in both themes; canvas base */
+  --surface-base: #191919;
+  --surface-panel: #222222;
+  --surface-raised: #2e2e2e;
+  --surface-side: #3a3a3a; /* tag background */
+  --line: #353535;
+  --line-strong: #4a4a4a;
 
-  --text-strong: var(--ef-text-strong);
-  --text: var(--ef-text);
-  --text-muted: var(--ef-text-muted);
-  --text-disabled: var(--ef-disabled);
+  --text-strong: #ffffff;
+  --text: #ededed;
+  --text-muted: #a3a3a3;
+  --text-disabled: #5c5c5c;
 
   /* The one thing to do now (start relay, apply). ≤10 % of any screen. */
-  --action: var(--ef-accent);
-  --on-action: var(--ef-text-on-accent);
-  /* Current selection marker (edge bar, ring). */
-  --selected: var(--ef-accent);
-  /* Secondary capsule actions. */
-  --control: #e5e1e2;
-  --on-control: var(--ef-text-on-light);
-  --control-dark: var(--ef-panel-raised);
+  --action: var(--ef-signal);
+  --on-action: var(--ef-on-signal);
+  /* Lines that mark the current position: signal in dark, ink in light. */
+  --trace: var(--ef-signal);
+  --selected: var(--trace); /* legacy alias */
+  /* Current segment / pressed toggle: solid ink block, inverted text. */
+  --control: #ededed;
+  --on-control: #191919;
+  /* Idle fills: chips, secondary buttons. */
+  --control-dark: #2e2e2e;
 
   /* Semantic states */
-  --locked: var(--ef-success); /* in sync */
-  --data: var(--ef-info); /* measured series in charts */
-  --warn: var(--ef-accent); /* ≥95 % of a limit: yellow ground + ink text */
-  --on-warn: var(--ef-text-on-accent);
-  --critical: var(--ef-critical); /* over the limit */
-  --critical-text: var(--ef-critical-text-dark);
-  --critical-tint: var(--ef-critical-tint);
+  --locked: var(--ef-tri-c); /* in sync */
+  --data: #4fbffb; /* measured series in charts */
+  --warn: var(--ef-signal); /* ≥95 % of a limit: yellow ground + ink text */
+  --on-warn: var(--ef-on-signal);
+  --critical: var(--ef-danger); /* over the limit / failed */
+  --critical-text: var(--ef-danger-dark);
+  --critical-tint: rgba(195, 62, 51, 0.18);
 
-  --focus-ring: var(--ef-accent);
+  --focus-ring: var(--ef-signal);
   --texture: rgba(255, 255, 255, 0.04);
+  --ef-hatch-ink: rgba(237, 237, 237, 0.22);
+  --tag-bg: #3a3a3a; /* dark theme: tags retreat to dark gray, not white blocks */
+  --tag-fg: #ededed;
 }
 
 /* ═════════════ ROLE TOKENS — LIGHT "paper" ═════════════ */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --surface-void: #dcdcd8;
-    --surface-base: var(--ef-paper-guide);
-    --surface-panel: #f6f6f3;
-    --surface-raised: #ffffff;
-    --surface-side: #dcdcd8;
-    --line: #c4c4be;
-    --line-strong: #a5a59f;
-    --text-strong: #0f0f0f;
-    --text: var(--ef-text-on-light);
-    --text-muted: #55554f;
+    --surface-base: #f4f4f2;
+    --surface-panel: #ffffff;
+    --surface-raised: #e4e4e0;
+    --surface-side: #d9d9d6;
+    --line: #d9d9d6;
+    --line-strong: #b4b4ae;
+    --text-strong: #000000;
+    --text: #161616;
+    --text-muted: #5c5c5c;
     --text-disabled: #9a9a94;
-    --control: #1a1a1a;
-    --on-control: #f6f6f3;
-    --control-dark: #dcdcd8;
+    --trace: #161616;
+    --control: #161616;
+    --on-control: #f4f4f2;
+    --control-dark: #e4e4e0;
     --locked: #5f8a1c; /* darker for contrast on paper */
     --data: #0b7fbf;
-    --critical-text: var(--ef-critical);
+    --critical-text: var(--ef-danger);
     --texture: rgba(0, 0, 0, 0.05);
+    --ef-hatch-ink: rgba(22, 22, 22, 0.22);
+    --tag-bg: #161616;
+    --tag-fg: #ffffff;
   }
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --surface-void: #dcdcd8;
-  --surface-base: var(--ef-paper-guide);
-  --surface-panel: #f6f6f3;
-  --surface-raised: #ffffff;
-  --surface-side: #dcdcd8;
-  --line: #c4c4be;
-  --line-strong: #a5a59f;
-  --text-strong: #0f0f0f;
-  --text: var(--ef-text-on-light);
-  --text-muted: #55554f;
+  --surface-base: #f4f4f2;
+  --surface-panel: #ffffff;
+  --surface-raised: #e4e4e0;
+  --surface-side: #d9d9d6;
+  --line: #d9d9d6;
+  --line-strong: #b4b4ae;
+  --text-strong: #000000;
+  --text: #161616;
+  --text-muted: #5c5c5c;
   --text-disabled: #9a9a94;
-  --control: #1a1a1a;
-  --on-control: #f6f6f3;
-  --control-dark: #dcdcd8;
+  --trace: #161616;
+  --control: #161616;
+  --on-control: #f4f4f2;
+  --control-dark: #e4e4e0;
   --locked: #5f8a1c;
   --data: #0b7fbf;
-  --critical-text: var(--ef-critical);
+  --critical-text: var(--ef-danger);
   --texture: rgba(0, 0, 0, 0.05);
+  --ef-hatch-ink: rgba(22, 22, 22, 0.22);
+  --tag-bg: #161616;
+  --tag-fg: #ffffff;
 }
 
 @media (prefers-reduced-motion: reduce) {

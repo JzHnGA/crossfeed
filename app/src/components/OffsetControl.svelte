@@ -105,7 +105,6 @@
     height: 24px;
     margin-top: -10px;
     background: var(--text-strong);
-    border-radius: 2px;
     box-shadow: 0 0 0 2px var(--surface-panel);
   }
   input[type="range"]:focus-visible { outline: none; }
@@ -124,16 +123,17 @@
     height: 36px;
     padding: 0 10px;
     border: 0;
-    border-radius: var(--ef-radius-pill);
     background: var(--control-dark);
     color: var(--text-strong);
     font-weight: var(--ef-fw-medium);
     font-variant-numeric: tabular-nums;
     cursor: pointer;
-    transition: transform var(--ef-dur-micro) var(--ef-ease-out), box-shadow var(--ef-dur-micro) var(--ef-ease-out);
+    -webkit-mask: linear-gradient(-45deg, transparent calc(var(--ef-cut) - 0.5px), #000 var(--ef-cut));
+    mask: linear-gradient(-45deg, transparent calc(var(--ef-cut) - 0.5px), #000 var(--ef-cut));
+    transition: transform var(--ef-dur-micro) var(--ef-ease), box-shadow var(--ef-dur-micro) var(--ef-ease);
   }
   .step:hover, .reset:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .step:active, .reset:active:not(:disabled) { transform: scale(var(--ef-scale-press)); box-shadow: inset 0 0 0 2px var(--selected); }
+  .step:active, .reset:active:not(:disabled) { transform: translateY(1px); box-shadow: inset 0 0 0 2px var(--trace); }
   .reset { margin-left: auto; background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); }
   .reset:disabled { color: var(--text-disabled); cursor: default; }
   .field {
@@ -141,7 +141,6 @@
     height: 36px;
     padding: 0 8px;
     border: 1px solid var(--line-strong);
-    border-radius: var(--ef-radius-panel);
     background: var(--surface-base);
     color: var(--text-strong);
     text-align: center;

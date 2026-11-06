@@ -123,6 +123,7 @@ export interface LiveStatus {
   uptimeS: number;
   retransmits: number;
   capturePeakDb: number | null;
+  captureError: string | null;
   local: LiveDevice | null;
   autoDelay: boolean;
   delayReason: string;

@@ -53,13 +53,14 @@
     height: 36px;
     flex: none;
     border: 0;
-    border-radius: var(--ef-radius-round);
     background: var(--control-dark);
     color: var(--text-strong);
     cursor: pointer;
-    transition: transform var(--ef-dur-micro) var(--ef-ease-out);
+    -webkit-mask: linear-gradient(-45deg, transparent calc(var(--ef-cut) - 0.5px), #000 var(--ef-cut));
+    mask: linear-gradient(-45deg, transparent calc(var(--ef-cut) - 0.5px), #000 var(--ef-cut));
+    transition: transform var(--ef-dur-micro) var(--ef-ease);
   }
-  .mute:active { transform: scale(var(--ef-scale-press)); }
+  .mute:active { transform: translateY(1px); }
   /* Muted is a warning-level state: yellow ground, ink icon */
   .mute.on { background: var(--warn); color: var(--on-warn); }
   input { flex: 1; min-width: 0; accent-color: var(--text-strong); }

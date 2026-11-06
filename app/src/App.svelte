@@ -12,8 +12,10 @@
   let screen = $state<Screen>("session");
   let info = $state<AppInfo | null>(null);
   let notice = $state<string | null>(null);
+  let noticeOut = $state(false);
   let theme = $state<Theme>((localStorage.getItem("crossfeed.theme") as Theme) ?? "system");
-  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let reveal = $state<{ x: number; y: number; color: string } | null>(null);
+  let timers: ReturnType<typeof setTimeout>[] = [];
 
   $effect(() => {
     const root = document.documentElement;
@@ -32,11 +34,17 @@
     { id: "calibration", key: "nav.calibration" },
   ];
 
+  function toast(msg: string) {
+    timers.forEach(clearTimeout);
+    notice = msg;
+    noticeOut = false;
+    // In 280 ms, hold 2 s, out 160 ms (kit toast timing)
+    timers = [setTimeout(() => (noticeOut = true), 280 + 2000), setTimeout(() => (notice = null), 280 + 2000 + 160)];
+  }
+
   function go(id: (typeof tabs)[number]["id"], locked?: boolean) {
     if (locked) {
-      notice = t("nav.lockedReason");
-      clearTimeout(noticeTimer);
-      noticeTimer = setTimeout(() => (notice = null), 4000);
+      toast(t("nav.lockedReason"));
       return;
     }
     screen = id as Screen;
@@ -44,15 +52,33 @@
 
   const nextTheme: Record<Theme, Theme> = { system: "dark", dark: "light", light: "system" };
   const themeKey = { system: "theme.system", dark: "theme.dark", light: "theme.light" } as const;
+
+  function resolveBase(th: Theme): string {
+    const sys = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    return (th === "system" ? sys : th) === "light" ? "#f4f4f2" : "#191919";
+  }
+
+  function cycleTheme(e: MouseEvent) {
+    const next = nextTheme[theme];
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      theme = next;
+      return;
+    }
+    // The new theme spreads from the button as a circle; swap underneath
+    // once the circle covers most of the window, then drop the overlay.
+    reveal = { x: e.clientX, y: e.clientY, color: resolveBase(next) };
+    setTimeout(() => (theme = next), 200);
+    setTimeout(() => (reveal = null), 470);
+  }
 </script>
 
 <div class="app">
   <header class="bar">
     <div class="brand">
-      <span class="mark" aria-hidden="true"></span>
-      <span class="word">CROSSFEED</span>
+      <span class="mark cut-br" aria-hidden="true">C</span>
+      <span class="word drive-in">CROSSFEED</span>
     </div>
-    <span class="crumb where">{crumb("nav.session")}</span>
+    <span class="crumb where">{crumb(screen === "session" ? "nav.session" : "nav.calibration")}</span>
 
     <nav aria-label="Main">
       {#each tabs as tab}
@@ -75,10 +101,10 @@
     </nav>
 
     <div class="tools">
-      <button class="tool" onclick={() => setLocale(i18n.locale === "en" ? "zh" : "en")} aria-label="Language / 语言">
+      <button class="tool cut-br" onclick={() => setLocale(i18n.locale === "en" ? "zh" : "en")} aria-label="Language / 语言">
         <span class:on={i18n.locale === "en"}>EN</span><span class="sep">/</span><span class:on={i18n.locale === "zh"}>中</span>
       </button>
-      <button class="tool" onclick={() => (theme = nextTheme[theme])} aria-label={t(themeKey[theme])} title={t(themeKey[theme])}>
+      <button class="tool cut-br" onclick={cycleTheme} aria-label={t(themeKey[theme])} title={t(themeKey[theme])}>
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
           <circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.5" />
           {#if theme === "system"}<path d="M7 1a6 6 0 0 1 0 12z" fill="currentColor" />{/if}
@@ -87,17 +113,18 @@
       </button>
     </div>
   </header>
-
-  {#if notice}
-    <div class="notice" role="status">{notice}</div>
-  {/if}
+  <div class="tri sweep" aria-hidden="true"><i></i><i></i><i></i></div>
 
   <main>
-    {#if screen === "session"}
-      <Session />
-    {:else}
-      <Calibration />
-    {/if}
+    {#key screen}
+      <div class="shutter-in">
+        {#if screen === "session"}
+          <Session />
+        {:else}
+          <Calibration />
+        {/if}
+      </div>
+    {/key}
   </main>
 
   <footer class="sys">
@@ -109,6 +136,13 @@
   </footer>
 </div>
 
+{#if notice}
+  <p class="toast" class:out={noticeOut} role="status">{notice}</p>
+{/if}
+{#if reveal}
+  <div class="reveal" style:--x="{reveal.x}px" style:--y="{reveal.y}px" style:background={reveal.color}></div>
+{/if}
+
 <style>
   .app {
     display: grid;
@@ -116,28 +150,37 @@
     height: 100%;
     background: var(--surface-base);
   }
+  /* Command bar: dark in both themes; the current section is one yellow block */
   .bar {
     display: flex;
     align-items: center;
     gap: var(--ef-space-6);
     height: 52px;
     padding: 0 var(--ef-space-4);
-    border-bottom: 1px solid var(--line);
     background: var(--surface-void);
+    color: #ededed;
   }
   .brand { display: flex; align-items: center; gap: var(--ef-space-2); }
   .mark {
-    width: 10px;
+    display: grid;
+    place-items: center;
+    width: 22px;
     height: 22px;
     background: var(--action);
+    color: var(--on-action);
+    font-weight: var(--ef-fw-xbold);
+    font-stretch: var(--ef-wider);
+    font-size: var(--ef-fs-field);
+    line-height: 1;
   }
   .word {
     font-weight: var(--ef-fw-bold);
-    letter-spacing: 0.2em;
-    color: var(--text-strong);
+    font-stretch: var(--ef-wider);
+    letter-spacing: 0.14em;
+    color: #ffffff;
     font-size: var(--ef-fs-body);
   }
-  .where { white-space: nowrap; }
+  .where { white-space: nowrap; color: #a3a3a3; }
 
   nav { display: flex; gap: 2px; margin-left: auto; height: 100%; }
   .tab {
@@ -146,27 +189,26 @@
     align-items: center;
     gap: 6px;
     height: 100%;
-    padding: 0 var(--ef-space-4);
+    padding: 0 var(--ef-space-3);
     border: 0;
     background: transparent;
-    color: var(--text-muted);
+    color: #a3a3a3;
     font-weight: var(--ef-fw-medium);
+    font-size: var(--ef-fs-caption);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
     cursor: pointer;
-    transition: color var(--ef-dur-micro) var(--ef-ease-out);
+    transition: color var(--ef-dur-micro) var(--ef-ease);
   }
-  .tab:hover { color: var(--text-strong); }
-  /* Selected tab: bottom bar in the selection colour */
-  .tab.active { color: var(--text-strong); }
-  .tab.active::after {
-    content: "";
-    position: absolute;
-    left: var(--ef-space-4);
-    right: var(--ef-space-4);
-    bottom: 0;
-    height: var(--ef-accent-bar);
-    background: var(--selected);
+  .tab:hover { color: #ffffff; }
+  /* Current section: one accent block, cut corner, ink text */
+  .tab.active {
+    color: var(--on-action);
+    font-weight: var(--ef-fw-bold);
+    background: linear-gradient(-45deg, transparent calc(var(--ef-cut) - 0.5px), var(--action) var(--ef-cut));
+    background-color: transparent;
   }
-  .tab.locked { color: var(--text-disabled); cursor: not-allowed; }
+  .tab.locked { color: #5c5c5c; cursor: not-allowed; }
 
   .tools { display: flex; gap: var(--ef-space-2); }
   .tool {
@@ -176,27 +218,19 @@
     height: 30px;
     padding: 0 10px;
     border: 0;
-    border-radius: var(--ef-radius-pill);
-    background: var(--control-dark);
-    color: var(--text-muted);
+    background: #2e2e2e;
+    color: #a3a3a3;
     font-size: var(--ef-fs-caption);
     cursor: pointer;
   }
-  .tool .on { color: var(--text-strong); font-weight: var(--ef-fw-bold); }
+  .tool .on { color: #ffffff; font-weight: var(--ef-fw-bold); }
   .tool .sep { opacity: 0.5; }
-  .tool:active { transform: scale(var(--ef-scale-press)); }
-
-  .notice {
-    padding: var(--ef-space-2) var(--ef-space-4);
-    background: var(--surface-raised);
-    border-left: var(--ef-accent-bar) solid var(--text-muted);
-    font-size: var(--ef-fs-caption);
-    color: var(--text);
-  }
+  .tool:active { transform: translateY(1px); }
 
   .bar { grid-row: 1; }
-  .notice { grid-row: 2; }
+  .tri { grid-row: 2; }
   main { grid-row: 3; min-height: 0; overflow: hidden; }
+  .shutter-in { height: 100%; min-height: 0; }
   .sys { grid-row: 4; }
 
   .sys {
@@ -208,8 +242,8 @@
     padding: 0 var(--ef-space-4);
     border-top: 1px solid var(--line);
     background: var(--surface-void);
+    color: #a3a3a3;
     font-size: var(--ef-fs-micro);
-    color: var(--text-muted);
   }
 
   @media (max-width: 900px) {

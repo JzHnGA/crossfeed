@@ -125,12 +125,23 @@
       if (liveSel) setLiveOffset(liveSel.id, liveSel.name, ms);
     } else if (session.selected !== null) session.offsetsMs[session.selected] = ms;
   }
+
+  // Simulation finished: the accent passes through the run button once.
+  let justDone = $state(false);
+  let wasRunning = false;
+  $effect(() => {
+    if (wasRunning && !session.running && session.result && !session.error) {
+      justDone = true;
+      setTimeout(() => (justDone = false), 700);
+    }
+    wasRunning = session.running;
+  });
 </script>
 
 <div class="session">
   <!-- ── Relay rail ── -->
   <aside class="rail" aria-label={t("relay.title")}>
-    <div class="modes" role="tablist" aria-label={t("mode.label")}>
+    <div class="seg modes" role="tablist" aria-label={t("mode.label")}>
       <button role="tab" aria-selected={isLive} class:on={isLive} onclick={() => (session.mode = "live")}>{t("mode.live")}</button>
       <button role="tab" aria-selected={!isLive} class:on={!isLive} onclick={() => (session.mode = "sim")}>{t("mode.simulation")}</button>
     </div>
@@ -147,7 +158,7 @@
     {:else}
       <h2 class="crumb">{crumb("relay.title")}</h2>
       <div class="mode">
-        <span class="tag">{t("mode.simulation")}</span>
+        <span class="tag-no">{t("mode.simulation")}</span>
         <p>{t("mode.simulationNote")}</p>
       </div>
 
@@ -177,8 +188,8 @@
         </p>
       {/if}
 
-      <button class="primary" onclick={simulate} disabled={session.running} aria-busy={session.running}>
-        <span class="icon" aria-hidden="true">{#if session.running}<span class="spin"></span>{:else}▶{/if}</span>
+      <button class="btn go big primary" class:done={justDone} onclick={simulate} disabled={session.running} aria-busy={session.running}>
+        <span aria-hidden="true">▶</span>
         {session.running ? t("relay.running") : session.result ? t("relay.rerun") : t("relay.run")}
       </button>
     {/if}
@@ -187,7 +198,7 @@
   <!-- ── Stage ── -->
   <section class="stage" aria-label={t("nav.session")}>
     <div class="room-bar">
-      <button class="room-toggle" class:on={room.spatial} aria-pressed={room.spatial} onclick={() => setSpatial(!room.spatial)} title={t("room.help")}>
+      <button class="room-toggle cut-br" class:on={room.spatial} aria-pressed={room.spatial} onclick={() => setSpatial(!room.spatial)} title={t("room.help")}>
         <span class="dot" aria-hidden="true"></span>{t("room.toggle")}
       </button>
       <button class="room-reset" onclick={resetLayout}>{t("room.reset")}</button>
@@ -226,11 +237,16 @@
   <!-- ── Selected device ── -->
   <aside class="detail" aria-label={t("device.title")}>
     {#if sel}
-      {#if isLocalSel}
-        <h2 class="crumb">{crumb("stage.sender")} <span class="idx">{t("live.thisDevice")}</span></h2>
-      {:else}
-        <h2 class="crumb">{crumb("device.title")} <span class="idx num">{String(selIdx + 1).padStart(2, "0")}</span></h2>
-      {/if}
+      <header class="detail-head">
+        {#if isLocalSel}
+          <h2 class="crumb">{crumb("stage.sender")}</h2>
+          <span class="tag-no current">{t("live.thisDevice")}</span>
+        {:else}
+          <h2 class="crumb">{crumb("device.title")}</h2>
+          <span class="tag-no current">{String(selIdx + 1).padStart(2, "0")}</span>
+        {/if}
+      </header>
+      <div class="tri" aria-hidden="true"><i></i><i></i><i></i></div>
       <p class="dev-name mono">{sel.name}</p>
 
       {#if liveSel}
@@ -263,7 +279,7 @@
           {#if isWireless(liveSel.transport)}
             <p class="help">{t("out.wirelessHint")}</p>
             {#if Math.abs(liveSel.offsetMs) < 0.05}
-              <button class="try" onclick={() => liveSel && setLiveOffset(liveSel.id, liveSel.name, -150)}>{t("out.try")}</button>
+              <button class="btn try" onclick={() => liveSel && setLiveOffset(liveSel.id, liveSel.name, -150)}>{t("out.try")}</button>
             {/if}
           {:else if !local}
             <p class="help">{t("out.remote")}</p>
@@ -275,7 +291,7 @@
         {@const choice = room.choice[sel.name] ?? "auto"}
         <section class="block">
           <h3 class="label">{t("room.channel")}</h3>
-          <div class="seg5" role="radiogroup" aria-label={t("room.channel")}>
+          <div class="seg seg5" role="radiogroup" aria-label={t("room.channel")}>
             {#each choices as c}
               <button role="radio" aria-checked={choice === c.v} class:on={choice === c.v} onclick={() => choose(sel.name, liveSel?.id ?? sel.key, c.v)}>{t(c.key)}</button>
             {/each}
@@ -375,12 +391,29 @@
   .diag > :global(.band) { flex: 1; min-width: 0; }
 
   h2.crumb { margin: 0; }
-  .modes { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); margin: calc(-1 * var(--ef-space-2)) 0 0; }
-  .modes button { position: relative; height: 34px; border: 0; background: none; color: var(--text-muted); font-size: var(--ef-fs-caption); font-weight: var(--ef-fw-medium); letter-spacing: var(--ef-tracking-label); text-transform: uppercase; cursor: pointer; }
-  .modes button.on { color: var(--text-strong); }
-  .modes button.on::after { content: ""; position: absolute; left: 20%; right: 20%; bottom: -1px; height: var(--ef-accent-bar); background: var(--selected); }
-  .idx { color: var(--text-strong); margin-left: 4px; }
-  .dev-name { margin: -16px 0 0; font-size: var(--ef-fs-title); color: var(--text-strong); word-break: break-all; }
+  .detail-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ef-space-3); }
+  .detail > .tri { margin: calc(-1 * var(--ef-space-4)) 0; }
+  .dev-name { margin: calc(-1 * var(--ef-space-3)) 0 0; font-size: var(--ef-fs-title); color: var(--text-strong); word-break: break-all; }
+
+  /* Segmented control: square ink frame, current segment = ink block.
+     Accent stays reserved for navigation "current" and the primary action. */
+  .seg { display: grid; border: 1px solid var(--line-strong); padding: 2px; gap: 2px; }
+  .seg button {
+    height: 32px;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--ef-fs-caption);
+    font-weight: var(--ef-fw-medium);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .seg button:hover { color: var(--text-strong); }
+  .seg button.on { background: var(--control); color: var(--on-control); font-weight: var(--ef-fw-bold); }
+  .modes { grid-template-columns: 1fr 1fr; }
+  .seg5 { grid-template-columns: repeat(5, 1fr); }
+  .seg5 button { text-transform: none; letter-spacing: 0; }
 
   .label {
     display: block;
@@ -390,21 +423,17 @@
     color: var(--text-muted);
     letter-spacing: 0.04em;
   }
-  .select { height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--ef-radius-panel); background: var(--surface-base); color: var(--text-strong); font: inherit; font-size: var(--ef-fs-caption); min-width: 0; }
+  .select { height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); background: var(--surface-base); color: var(--text-strong); font: inherit; font-size: var(--ef-fs-caption); min-width: 0; }
   .out-now { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: var(--ef-fs-caption); color: var(--text); }
   .out-now .muted { color: var(--text-muted); }
-  .bt { padding: 0 6px; border-radius: var(--ef-radius-pill); background: var(--data); color: var(--surface-base); font-size: var(--ef-fs-micro); font-weight: var(--ef-fw-bold); letter-spacing: 0.06em; text-transform: uppercase; }
-  .try { align-self: flex-start; height: 30px; padding: 0 12px; border: 0; border-radius: var(--ef-radius-pill); background: var(--control-dark); color: var(--text-strong); font-size: var(--ef-fs-caption); cursor: pointer; }
-  .try:active { transform: scale(var(--ef-scale-press)); }
+  .bt { padding: 0 6px; background: var(--data); color: var(--surface-base); font-size: var(--ef-fs-micro); font-weight: var(--ef-fw-bold); letter-spacing: 0.06em; text-transform: uppercase; }
+  .try { align-self: flex-start; }
   .room-bar { position: absolute; top: var(--ef-space-3); left: var(--ef-space-3); z-index: 6; display: flex; gap: var(--ef-space-2); align-items: center; }
-  .room-toggle { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; border: 0; border-radius: var(--ef-radius-pill); background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); cursor: pointer; }
-  .room-toggle .dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--text-muted); }
+  .room-toggle { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; border: 0; background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); cursor: pointer; }
+  .room-toggle .dot { width: 10px; height: 10px; box-shadow: inset 0 0 0 2px var(--text-muted); }
   .room-toggle.on { background: var(--control); color: var(--on-control); }
   .room-toggle.on .dot { background: var(--action); box-shadow: none; }
   .room-reset { border: 0; background: none; color: var(--text-muted); font-size: var(--ef-fs-caption); text-decoration: underline; cursor: pointer; }
-  .seg5 { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--surface-base); border-radius: var(--ef-radius-pill); padding: 3px; }
-  .seg5 button { height: 30px; border: 0; border-radius: var(--ef-radius-pill); background: transparent; color: var(--text-muted); font-size: var(--ef-fs-caption); font-weight: var(--ef-fw-medium); cursor: pointer; }
-  .seg5 button.on { background: var(--control); color: var(--on-control); }
   .help { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
   .field { display: flex; flex-direction: column; gap: var(--ef-space-2); }
   .field input[type="range"] { width: 100%; accent-color: var(--text-strong); }
@@ -412,16 +441,6 @@
 
   .mode { border-left: var(--ef-accent-bar) solid var(--text-muted); padding-left: var(--ef-space-3); }
   .mode p { margin: 4px 0 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
-  .tag {
-    display: inline-block;
-    padding: 1px 6px;
-    border: 1px solid currentColor;
-    font-size: var(--ef-fs-micro);
-    font-weight: var(--ef-fw-bold);
-    letter-spacing: var(--ef-tracking-label);
-    text-transform: uppercase;
-    color: var(--text);
-  }
 
   .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px var(--ef-space-4); margin: 0; font-size: var(--ef-fs-caption); }
   .kv dt { color: var(--text-muted); }
@@ -432,47 +451,7 @@
   .err-max { font-size: var(--ef-fs-caption); color: var(--text-muted); }
   .stale-note { margin: 0; font-size: var(--ef-fs-caption); color: var(--text); }
 
-  .error {
-    margin: 0;
-    padding: var(--ef-space-3);
-    border-left: var(--ef-accent-bar) solid var(--critical);
-    background: var(--critical-tint);
-    font-size: var(--ef-fs-caption);
-  }
-  .error strong { display: block; color: var(--critical-text); }
-
-  .primary {
-    margin-top: auto;
-    display: flex;
-    align-items: center;
-    gap: var(--ef-space-3);
-    height: 48px;
-    padding: 0 var(--ef-space-6) 0 6px;
-    border: 0;
-    border-radius: var(--ef-radius-pill);
-    background: var(--action);
-    color: var(--on-action);
-    font-size: var(--ef-fs-body);
-    font-weight: var(--ef-fw-bold);
-    letter-spacing: 0.04em;
-    cursor: pointer;
-    transition: transform var(--ef-dur-micro) var(--ef-ease-out), box-shadow var(--ef-dur-micro) var(--ef-ease-out);
-  }
-  .primary:hover:not(:disabled) { filter: brightness(1.05); }
-  .primary:active:not(:disabled) { transform: scale(var(--ef-scale-press)); box-shadow: 0 0 0 2px var(--surface-panel), 0 0 0 4px var(--action); }
-  .primary:disabled { cursor: progress; opacity: 0.85; }
-  .icon {
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--ef-radius-round);
-    background: var(--on-action);
-    color: var(--action);
-    font-size: 12px;
-  }
-  .spin { width: 14px; height: 14px; border: 2px solid var(--action); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+  .primary { margin-top: auto; width: 100%; }
 
   /* Narrower desktop: the receiver panel moves under the diagnostics */
   @media (max-width: 1280px) {
@@ -495,7 +474,7 @@
       align-items: start;
       overflow: visible;
     }
-    .detail > h2, .detail > .dev-name { grid-column: 1 / -1; }
+    .detail > header, .detail > h2, .detail > .tri, .detail > .dev-name { grid-column: 1 / -1; }
   }
   /* Phone: one column — stage, diagnostics, receiver, relay */
   @media (max-width: 760px) {

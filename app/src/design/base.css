@@ -1,7 +1,4 @@
-@import "@fontsource/barlow-semi-condensed/400.css";
-@import "@fontsource/barlow-semi-condensed/500.css";
-@import "@fontsource/barlow-semi-condensed/600.css";
-@import "@fontsource/barlow-semi-condensed/700.css";
+@import "@fontsource-variable/saira/standard.css";
 @import "@fontsource/jetbrains-mono/400.css";
 @import "@fontsource/jetbrains-mono/500.css";
 @import "./tokens.css";
@@ -18,7 +15,7 @@ body {
   height: 100%;
   background: var(--surface-base);
   color: var(--text);
-  font-family: var(--ef-font-latin);
+  font-family: var(--ef-font-ui);
   font-size: var(--ef-fs-body);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -53,13 +50,19 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
-/* "//" breadcrumb / section label */
-.crumb {
-  font-family: var(--ef-font-latin);
-  font-size: var(--ef-fs-caption);
+/* "//" eyebrow: wide, uppercase Latin micro-label above/beside a heading */
+.crumb,
+.micro {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wider);
+  font-weight: var(--ef-fw-semibold);
   letter-spacing: var(--ef-tracking-label);
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+.crumb {
+  font-size: var(--ef-fs-eyebrow);
 }
 
 .crumb::before {
@@ -68,9 +71,310 @@ input {
 
 .micro {
   font-size: var(--ef-fs-micro);
-  letter-spacing: var(--ef-tracking-label);
-  text-transform: uppercase;
+}
+
+/* Record field: numbers, dates, counts — wide, tabular, secondary ink */
+.field-meta {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: var(--ef-fs-field);
+  line-height: 1.5;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Registration strip: magenta / signal / green, 3 px. Only at the top of
+   the app shell and under a detail title — nowhere else. */
+.tri {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  height: 3px;
+}
+.tri > i:nth-child(1) { background: var(--ef-tri-a); }
+.tri > i:nth-child(2) { background: var(--action); }
+.tri > i:nth-child(3) { background: var(--ef-tri-c); }
+
+/* Highlighter marker: one line of accent ground with ink text, saying what
+   this page is. At most one per page. */
+.marker {
+  padding: 0.1em 0.45em;
+  background: linear-gradient(var(--action), var(--action)) left / 100% 100% no-repeat;
+  color: var(--on-action);
+  font-weight: var(--ef-fw-bold);
+}
+
+/* ── Motion (kit motion.md): every animation maps to one operation, runs
+   once, and is disabled wholesale under reduced motion. ── */
+@media (prefers-reduced-motion: no-preference) {
+  /* First visit: the tri strip sweeps in from the left */
+  @keyframes ef-sweep {
+    from { transform: scaleX(0); }
+  }
+  .tri.sweep {
+    transform-origin: left;
+    animation: ef-sweep 600ms var(--ef-ease);
+  }
+
+  /* Page open: the wordmark drives in */
+  @keyframes ef-drive {
+    from { clip-path: inset(0 100% 0 0); transform: translateX(-12px); }
+    to { clip-path: inset(0); transform: none; }
+  }
+  .drive-in {
+    animation: ef-drive 620ms var(--ef-mech);
+  }
+
+  /* Screen switch: the incoming screen is revealed by a shutter */
+  @keyframes ef-shutter {
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0); }
+  }
+  .shutter-in {
+    animation: ef-shutter 360ms var(--ef-mech);
+  }
+
+  /* New rows light up one by one (38 ms apart) */
+  @keyframes ef-come {
+    from { clip-path: inset(0 100% 0 0); transform: translateX(-6px); }
+    to { clip-path: inset(0); transform: none; }
+  }
+  .come {
+    animation: ef-come 320ms var(--ef-snap) backwards;
+    animation-delay: calc(var(--i, 0) * 38ms);
+  }
+
+  /* Task done: the accent passes through the button once */
+  @keyframes ef-done {
+    from { transform: translateX(-101%); }
+    to { transform: translateX(101%); }
+  }
+  .btn.done::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--action);
+    transform: translateX(-101%);
+    animation: ef-done 600ms var(--ef-mech);
+  }
+
+  /* Marker stroke: the highlighter draws itself on page open */
+  @keyframes ef-stroke {
+    from { background-size: 0% 100%; }
+    to { background-size: 100% 100%; }
+  }
+  .marker.stroke {
+    animation: ef-stroke 420ms var(--ef-mech) 420ms backwards;
+  }
+
+  /* Toast: dark bar with an accent lead; in from the left, out to the right */
+  @keyframes ef-toast-in {
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0); }
+  }
+  @keyframes ef-toast-out {
+    to { clip-path: inset(0 0 0 100%); }
+  }
+  .toast {
+    animation: ef-toast-in 280ms var(--ef-mech);
+  }
+  .toast.out {
+    animation: ef-toast-out 160ms var(--ef-mech) forwards;
+  }
+
+  /* Theme reveal: the new theme spreads from the toggle as a circle */
+  @keyframes ef-reveal {
+    from { clip-path: circle(0 at var(--x, 50%) var(--y, 0)); }
+    to { clip-path: circle(150% at var(--x, 50%) var(--y, 0)); }
+  }
+  .reveal {
+    animation: ef-reveal 450ms var(--ef-ease) forwards;
+  }
+}
+
+/* Toast shell: dark in both themes, like the command bar */
+.toast {
+  position: fixed;
+  left: var(--ef-space-4);
+  bottom: var(--ef-space-8);
+  z-index: 60;
+  display: flex;
+  align-items: baseline;
+  gap: var(--ef-space-3);
+  margin: 0;
+  padding: var(--ef-space-2) var(--ef-space-4) var(--ef-space-2) 0;
+  background: #161616;
+  color: #ededed;
+  font-size: var(--ef-fs-caption);
+}
+.toast::before {
+  content: "";
+  flex: none;
+  align-self: stretch;
+  width: 6px;
+  background: var(--action);
+}
+
+/* Theme-reveal overlay sits above everything, ignores the pointer */
+.reveal {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  pointer-events: none;
+}
+
+/* Numbered tag: ink block, cut bottom-right corner (cut = pressable).
+   .current turns it into the accent fill — the one you are on. */
+.tag-no {
+  --fill: var(--tag-bg);
+  display: inline-flex;
+  align-items: center;
+  padding: 2px calc(7px + var(--ef-cut)) 2px 8px;
+  border: 0;
+  background: linear-gradient(-45deg, transparent calc(var(--ef-cut) - 0.5px), var(--fill) var(--ef-cut));
+  color: var(--tag-fg);
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: var(--ef-fs-field);
+  font-weight: var(--ef-fw-medium);
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.tag-no.current {
+  --fill: var(--action);
+  color: var(--on-action);
+  font-weight: var(--ef-fw-bold);
+}
+
+/* Yellow-flag notice: panel ground, thin frame, one small flag in front.
+   For things worth reading that are not failures (failures use .error). */
+.notice-flag {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ef-space-3);
+  margin: 0;
+  padding: var(--ef-space-2) var(--ef-space-3);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-panel);
+  font-size: var(--ef-fs-caption);
+  color: var(--text);
+}
+.notice-flag::before {
+  content: "!";
+  flex: none;
+  padding: 0 0.45em;
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: var(--ef-fw-bold);
+  line-height: 1.6;
+}
+
+/* Failure block: the one red. Over-limit sync error, connection/run
+   failures. Square frame, tinted ground, red lead line. */
+.error {
+  margin: 0;
+  padding: var(--ef-space-3);
+  border-left: var(--ef-accent-bar) solid var(--critical);
+  background: var(--critical-tint);
+  font-size: var(--ef-fs-caption);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.error strong {
+  display: block;
+  color: var(--critical-text);
+}
+
+/* Cut the bottom-right corner of a block (mask, so the focus ring stays
+   inside). For pressable blocks; display blocks keep square corners. */
+.cut-br {
+  -webkit-mask: linear-gradient(-45deg, transparent calc(var(--ef-cut-btn) - 0.5px), #000 var(--ef-cut-btn));
+  mask: linear-gradient(-45deg, transparent calc(var(--ef-cut-btn) - 0.5px), #000 var(--ef-cut-btn));
+}
+
+/* Buttons: cut corner = pressable. Default is a quiet chip block; .go is
+   the one primary action of its group — solid ink at rest, the accent
+   wipes in from the left on hover (280 ms mech). aria-busy lays hatch
+   over the block while the action runs. */
+.btn {
+  --fill: var(--control-dark);
+  --fill-text: var(--text-strong);
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ef-space-2);
+  height: 36px;
+  padding: 0 var(--ef-space-4);
+  border: 0;
+  background: var(--fill);
+  color: var(--fill-text);
+  font-family: var(--ef-font-ui);
+  font-size: var(--ef-fs-caption);
+  font-weight: var(--ef-fw-bold);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-mask: linear-gradient(-45deg, transparent calc(var(--ef-cut-btn) - 0.5px), #000 var(--ef-cut-btn));
+  mask: linear-gradient(-45deg, transparent calc(var(--ef-cut-btn) - 0.5px), #000 var(--ef-cut-btn));
+  transition:
+    color 120ms ease 60ms,
+    transform 100ms;
+}
+.btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--action);
+  transform: translateX(-101%);
+  transition: transform var(--ef-dur-panel) var(--ef-mech);
+}
+.btn:hover:not(:disabled),
+.btn:focus-visible:not(:disabled) {
+  color: var(--on-action);
+}
+.btn:hover:not(:disabled)::before,
+.btn:focus-visible:not(:disabled)::before {
+  transform: none;
+}
+.btn:focus-visible {
+  outline-offset: -4px;
+}
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn.go {
+  --fill: var(--control);
+  --fill-text: var(--on-control);
+}
+.btn.big {
+  height: 48px;
+  padding: 0 var(--ef-space-6);
+  font-size: var(--ef-fs-body);
+}
+.btn[aria-busy="true"] {
+  cursor: progress;
+}
+.btn[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--ef-hatch);
+  color: var(--fill-text);
+  opacity: 0.35;
+}
+
+/* Hatched ground: empty states, disabled, busy. Ink at 22 %, 45°. */
+.hatch {
+  background-image: repeating-linear-gradient(45deg, var(--ef-hatch-ink) 0 1.5px, transparent 1.5px 6.5px);
+  background-color: var(--surface-base);
 }
 
 .visually-hidden {

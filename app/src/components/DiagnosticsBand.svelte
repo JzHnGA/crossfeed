@@ -75,7 +75,7 @@
       </div>
 
       {#if snapshot && !live}
-        <div class="row ideal-row" role="row">
+        <div class="row ideal-row come" style:--i={0} role="row">
           <span class="dev" role="cell">
             <span class="idx" aria-hidden="true">—</span>
             <span class="name">{t("diag.ideal")}</span>
@@ -95,8 +95,9 @@
         {@const nowFmt = nowErr !== null ? formatUs(nowErr, true) : null}
         {@const max = formatUs(d.maxErrorUs)}
         <div
-          class="row dev-row {lv}"
+          class="row dev-row come {lv}"
           class:sel={selected === d.key}
+          style:--i={snapshot && !live ? i + 1 : i}
           role="row"
           tabindex="0"
           aria-selected={selected === d.key}
@@ -168,12 +169,14 @@
     gap: var(--ef-space-3);
     padding: 0 var(--ef-space-3);
   }
+  /* Column head: eyebrow style over an ink line, not a pill */
   .cols {
-    height: 26px;
-    background: var(--surface-raised);
-    border-radius: var(--ef-radius-pill);
-    font-size: var(--ef-fs-micro);
-    letter-spacing: 0.08em;
+    height: 28px;
+    border-bottom: 1px solid var(--line-strong);
+    font-size: var(--ef-fs-eyebrow);
+    font-stretch: var(--ef-wider);
+    font-weight: var(--ef-fw-semibold);
+    letter-spacing: var(--ef-tracking-label);
     text-transform: uppercase;
     color: var(--text-muted);
   }
@@ -191,13 +194,14 @@
     background: var(--surface-panel);
     box-shadow: inset var(--ef-accent-bar) 0 0 var(--locked);
     cursor: pointer;
-    transition: background var(--ef-dur-micro) var(--ef-ease-out);
+    transition: background var(--ef-dur-micro) var(--ef-ease), transform 250ms var(--ef-snap);
   }
-  .dev-row:hover { background: var(--surface-raised); }
+  /* Hover: the row steps right, like a record row */
+  .dev-row:hover { background: var(--surface-raised); transform: translateX(6px); }
   .dev-row.warn { box-shadow: inset var(--ef-accent-bar) 0 0 var(--warn); }
   .dev-row.critical { box-shadow: inset var(--ef-accent-bar) 0 0 var(--critical); background: linear-gradient(90deg, var(--critical-tint), var(--surface-panel) 30%); }
-  .dev-row:active { transform: scale(0.995); }
-  .dev-row.sel .idx { background: var(--text-strong); color: var(--surface-base); -webkit-text-stroke: 0; }
+  .dev-row:active { transform: translateX(6px) scale(0.995); }
+  .dev-row.sel .idx { background: var(--action); color: var(--on-action); -webkit-text-stroke: 0; }
   .dev-row.sel { outline: 1px solid var(--line-strong); outline-offset: -1px; }
 
   .dev { display: grid; grid-template-columns: 34px 1fr; column-gap: var(--ef-space-2); align-items: center; min-width: 0; }
