@@ -136,6 +136,9 @@ pub struct LiveStatus {
     pub uptime_s: f64,
     pub retransmits: u64,
     pub capture_peak_db: Option<f64>,
+    /// Sender: capture stream died or the default output left the cable
+    /// (Windows). `None` when capture is healthy.
+    pub capture_error: Option<String>,
     /// Sender only: this machine's own in-sync speakers.
     pub local: Option<LiveDevice>,
     /// Sender only: spectrum of the captured source.
@@ -612,6 +615,7 @@ impl Actor {
             Session::Idle => {}
         }
         if let Session::Sender { capture, .. } = &self.session {
+            capture.maintain();
             if let Some(p) = capture.take_peak() {
                 self.peak = Some(self.peak.map_or(p, |q| q * 0.5 + p * 0.5).max(p));
             }
@@ -668,6 +672,7 @@ impl Actor {
                 s.target_delay_ms = handle.target_delay_ns() as f64 / 1e6;
                 s.retransmits = handle.retransmits();
                 s.capture_peak_db = self.peak.map(|p| 20.0 * (p.max(1e-6) as f64).log10());
+                s.capture_error = capture.last_error();
                 s.source_spectrum = Some(handle.source_spectrum().to_vec());
             }
             Session::Receiver { handle, sender_name, sender_addr } => {

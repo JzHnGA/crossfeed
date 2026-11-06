@@ -96,6 +96,19 @@ pub trait Capture: Send {
     fn take_peak(&self) -> Option<f32> {
         None
     }
+    /// The underlying stream reported an error. The next [`Capture::maintain`]
+    /// rebuilds it.
+    fn failed(&self) -> bool {
+        false
+    }
+    /// Called every few hundred ms by the session owner: rebuild the stream
+    /// after errors or device changes. Default: nothing to maintain.
+    fn maintain(&self) {}
+    /// Last runtime error worth showing the user (stream died, capture
+    /// device went away, …); `None` when healthy.
+    fn last_error(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Test signal clocked exactly by [`now_ns`]: the simulator's multitone

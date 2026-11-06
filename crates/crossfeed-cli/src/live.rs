@@ -139,6 +139,7 @@ pub fn send(a: &Args) -> R {
     }
     run_loop(a, |t| {
         handle.maintain();
+        capture.maintain();
         let peers = handle.peers();
         print!("[{t:>5.0}s] {} receiver(s)  resent {}  delay {:.0} ms", peers.len(), handle.retransmits(), handle.target_delay_ns() as f64 / 1e6);
         let why = handle.delay_reason();
@@ -151,6 +152,9 @@ pub fn send(a: &Args) -> R {
         if let Some(p) = capture.take_peak() {
             let db = 20.0 * p.max(1e-6).log10();
             print!("  capture peak {db:>6.1} dBFS{}", if p == 0.0 { " (silent — nothing playing, or capture permission denied)" } else { "" });
+        }
+        if let Some(e) = capture.last_error() {
+            print!("  CAPTURE ERROR: {e}");
         }
         println!();
         for p in peers {
