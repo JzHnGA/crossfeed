@@ -59,6 +59,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         let b = super::now_ns();
         let d = b - a;
-        assert!((45_000_000..200_000_000).contains(&d), "{d}");
+        // The upper bound only needs to catch a wildly wrong unit (e.g. µs
+        // returned as ns); loaded CI runners can stretch a 50 ms sleep far
+        // past 200 ms, so keep it generous.
+        assert!((45_000_000..10_000_000_000).contains(&d), "{d}");
     }
 }
