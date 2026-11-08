@@ -148,7 +148,7 @@ pub fn send(a: &Args) -> R {
             print!(" (raised for {why})");
         }
         if let Some(s) = handle.local_stats() {
-            print!("  local: {}", state_str(s.state));
+            print!("  local: {}", line(&s));
         }
         if let Some(p) = capture.take_peak() {
             let db = 20.0 * p.max(1e-6).log10();
