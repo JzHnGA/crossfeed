@@ -377,6 +377,43 @@ input {
   background-color: var(--surface-base);
 }
 
+/* RISO ground: two soft halftone ink fields, slightly misregistered grids
+   so they moiré where they overlap. Magenta + mint (the tri-strip inks);
+   no amber — the accent never fills large areas. Lives on a ::before under
+   the content (masking the element itself would mask the whole UI), and
+   shows through wherever a panel does not cover the base: the stage, the
+   gaps between sections. */
+.riso {
+  position: relative;
+  background-color: var(--surface-base);
+}
+.riso::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle, color-mix(in srgb, var(--ef-tri-a) 13%, transparent) 2.1px, transparent 2.8px),
+    radial-gradient(circle, color-mix(in srgb, var(--ef-tri-c) 10%, transparent) 2.1px, transparent 2.8px);
+  background-size: 9px 9px, 8px 8px;
+  background-position: 0 0, 4px 6px;
+  -webkit-mask-image:
+    radial-gradient(60% 90% at 6% 70%, #000 25%, transparent 72%),
+    radial-gradient(55% 85% at 96% 8%, #000 20%, transparent 68%);
+  mask-image:
+    radial-gradient(60% 90% at 6% 70%, #000 25%, transparent 72%),
+    radial-gradient(55% 85% at 96% 8%, #000 20%, transparent 68%);
+  -webkit-mask-size: 100% 100%, 100% 100%;
+  mask-size: 100% 100%, 100% 100%;
+  -webkit-mask-repeat: no-repeat, no-repeat;
+  mask-repeat: no-repeat, no-repeat;
+}
+.riso > * {
+  position: relative;
+  z-index: 1;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

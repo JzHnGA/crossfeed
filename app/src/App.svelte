@@ -72,7 +72,7 @@
   }
 </script>
 
-<div class="app">
+<div class="app riso">
   <header class="bar">
     <div class="brand">
       <span class="mark cut-br" aria-hidden="true">C</span>
@@ -148,7 +148,6 @@
     display: grid;
     grid-template-rows: auto auto 1fr auto;
     height: 100%;
-    background: var(--surface-base);
   }
   /* Command bar: dark in both themes; the current section is one yellow block */
   .bar {
