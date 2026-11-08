@@ -111,7 +111,14 @@
           </span>
           <span class="spec" role="cell">
             {#if live}
-              <Waterfall id={d.key} windowS={WATERFALL_S} height={40} label="{d.name}: {t('diag.liveEmitted')}" />
+              <Waterfall
+                id={d.key}
+                windowS={WATERFALL_S}
+                height={40}
+                label="{d.name}: {t('diag.liveEmitted')}"
+                errorUs={stale || d.state === "waitingClock" || d.state === "waitingStream" ? null : nowErr}
+                level={nowLv}
+              />
             {:else if snapshot}
               <Spectrogram
                 samples={snapshot.devices[i]}

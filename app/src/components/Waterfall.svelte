@@ -2,17 +2,32 @@
   // Live "emitted audio" for one device: a scrolling spectrogram of what it
   // is playing (low frequencies at the bottom, newest at the right edge).
   // Every row scrolls on the same clock, so devices can be compared.
+  //
+  // The engine's sync-error estimate overlays the same guide language as
+  // the simulation's spectrogram: a dashed line at the right edge is the
+  // shared schedule ("now"); a solid line sits to its left by however late
+  // this device is playing, with a hatched span in between. Green = in
+  // sync, amber = near the limit, red = over it.
   import { onMount } from "svelte";
   import { Smoother, cssRgb } from "../lib/spectra";
+  import type { Level } from "../lib/levels";
 
   interface Props {
     id: string;
     windowS?: number;
     height?: number;
     label?: string;
+    /** Engine sync-error estimate (µs). Positive = playing late; null = unmeasured. */
+    errorUs?: number | null;
+    level?: Level;
   }
-  let { id, windowS = 8, height = 40, label = "" }: Props = $props();
+  let { id, windowS = 8, height = 40, label = "", errorUs = null, level = "normal" }: Props = $props();
   let canvas: HTMLCanvasElement | undefined = $state();
+
+  // Error lens: the full width spans ±8 ms, anchored at the right edge.
+  const LENS_US = 8000;
+  let actualPct = $derived(errorUs !== null ? 100 - Math.max(-100, Math.min(100, (errorUs / LENS_US) * 100)) : null);
+  let showGap = $derived(actualPct !== null && Math.abs(100 - actualPct) > 0.5);
 
   onMount(() => {
     const c = canvas!;
@@ -77,8 +92,55 @@
   });
 </script>
 
-<canvas bind:this={canvas} style:height="{height}px" aria-label={label}></canvas>
+<div class="fall {level}" style:height="{height}px" role="img" aria-label={label}>
+  <canvas bind:this={canvas}></canvas>
+  <!-- Shared schedule: where every device should be right now -->
+  <span class="ideal" aria-hidden="true"></span>
+  {#if showGap && actualPct !== null}
+    <span class="gap" style:left="{Math.min(actualPct, 100)}%" style:width="{Math.abs(100 - actualPct)}%" aria-hidden="true"></span>
+  {/if}
+  {#if actualPct !== null}
+    <span class="actual" style:left="{actualPct}%" aria-hidden="true"></span>
+  {/if}
+</div>
 
 <style>
-  canvas { display: block; width: 100%; }
+  .fall {
+    position: relative;
+    width: 100%;
+    background: var(--surface-void);
+    overflow: hidden;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .ideal {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: 0;
+    border-left: 1px dashed var(--text-strong);
+    opacity: 0.7;
+  }
+  /* How late this device is playing (positive error) */
+  .actual {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--locked);
+  }
+  .warn .actual { background: var(--warn); }
+  .critical .actual { background: var(--critical); }
+  /* Error span between the two, hatched so it reads without colour */
+  .gap {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    color: var(--locked);
+    background: var(--ef-hatch);
+    opacity: 0.55;
+  }
+  .warn .gap { color: var(--warn); }
+  .critical .gap { color: var(--critical); }
 </style>
