@@ -145,8 +145,16 @@ impl OutputDevice {
                     }
                 },
                 move |err| {
-                    eprintln!("output stream error: {err}");
-                    failed_cb.store(true, Ordering::Relaxed);
+                    if crate::is_xrun_glitch(&err) {
+                        // Transient xrun: the callback starved for one buffer
+                        // and the engine played silence. The stream is still
+                        // valid; rebuilding here would just re-open the
+                        // device every second under load.
+                        eprintln!("output xrun: {err}");
+                    } else {
+                        eprintln!("output stream error: {err}");
+                        failed_cb.store(true, Ordering::Relaxed);
+                    }
                 },
                 None,
             );

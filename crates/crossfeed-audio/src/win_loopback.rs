@@ -124,9 +124,17 @@ impl Loopback {
                     tx.lock().unwrap().push(&stereo[..frames * 2], ts);
                 },
                 move |err| {
-                    eprintln!("loopback capture error: {err}");
-                    *last_error.lock().unwrap() = Some(format!("capture stream error: {err}"));
-                    failed.store(true, Ordering::Relaxed);
+                    if crate::is_xrun_glitch(&err) {
+                        // Transient: the engine dropped some captured frames
+                        // but the stream is alive. Keep it (a rebuild's pts
+                        // discontinuity re-seeks every receiver, local
+                        // speakers included), just say what happened.
+                        *last_error.lock().unwrap() = Some(format!("capture overrun: a few frames dropped ({err})"));
+                    } else {
+                        eprintln!("loopback capture error: {err}");
+                        *last_error.lock().unwrap() = Some(format!("capture stream error: {err}"));
+                        failed.store(true, Ordering::Relaxed);
+                    }
                 },
                 None,
             );
