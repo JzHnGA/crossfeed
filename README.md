@@ -39,7 +39,11 @@ docs/design             The UI style guide this app follows
    packets; the sender resends them from a 5 s history. The shared delay
    (default 200 ms) is ~50× a LAN round trip, so packets are re-requested
    until they arrive or their play time passes. Outages shorter than the
-   delay are fully recovered; longer ones are partly recovered.
+   delay are fully recovered; longer ones are partly recovered. If the
+   receiver falls further behind than the jitter buffer — e.g. a clock
+   re-fit outlasting it after a long burst — the unrecoverable hole is
+   skipped and playback re-seeks at the live edge (one counted resync)
+   instead of buffering forever.
 5. **Pairing and encryption** — the sender shows a 6-digit code; a receiver
    proves it knows it with SPAKE2 (no offline guessing from captured traffic,
    one online guess per handshake, 10 handshakes per IP per minute). HKDF

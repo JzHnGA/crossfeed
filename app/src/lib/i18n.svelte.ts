@@ -178,7 +178,7 @@ const en = {
   "live.forget": "Forget",
   "live.hal": "Crossfeed device",
   "error.notTauri": "Open Crossfeed as an app to run the engine. The browser preview has no engine.",
-  "error.generic": "Simulation failed",
+  "error.generic": "Something went wrong",
 
   "theme.system": "System theme",
   "theme.dark": "Dark",
@@ -361,7 +361,7 @@ const zh: Record<Key, string> = {
   "live.forget": "忘记",
   "live.hal": "Crossfeed 虚拟设备",
   "error.notTauri": "请以应用方式打开 Crossfeed 来运行引擎。浏览器预览不包含引擎。",
-  "error.generic": "模拟失败",
+  "error.generic": "出错了",
 
   "theme.system": "跟随系统",
   "theme.dark": "深色",

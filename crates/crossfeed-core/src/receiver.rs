@@ -360,10 +360,22 @@ impl Scheduler {
         };
         if needs_seek {
             let start = self.jb.start().unwrap_or(0) as f64;
-            // Wait (silently) both for audio that has not arrived yet and,
-            // right after joining, for the schedule to reach the first
-            // frame we hold, rather than playing — and counting — a gap.
-            if s1 + HALF_TAPS as f64 > end || s0 < start + HALF_TAPS as f64 {
+            // Waiting only helps while the schedule target is still within
+            // reach of the stream: `end` is heading for the live edge, and
+            // frames still in flight land at or before it. If the target is
+            // already well past the newest frame we hold, the missing audio
+            // can never arrive — with the read head frozen, everything
+            // coming in is rejected as too far ahead and `end` stops
+            // moving, so this branch would wait forever (seen on a real
+            // Windows receiver after a ~300 ms Wi-Fi burst forced a ~5 s
+            // clock re-fit: once the re-fit outlasted the 5 s jitter buffer
+            // the session stalled permanently). Skip the unrecoverable hole
+            // and re-seek at the live edge instead. A grace period keeps
+            // small holes bufferable: within it, loss-tracker resends can
+            // still land and extend `end` past the target.
+            let grace = 0.5 * rate;
+            let unrecoverable = self.pos.is_some() && s0 > end + grace;
+            if !unrecoverable && (s1 + HALF_TAPS as f64 > end || s0 < start + HALF_TAPS as f64) {
                 self.stats.state = SyncState::Buffering;
                 self.stats.buffer_ms = (end - s0) / rate * 1e3;
                 return;
@@ -427,5 +439,132 @@ impl Scheduler {
         self.stats.buffer_ms = (end - pos) / rate * 1e3;
         self.stats.missing_frames += missing;
         self.stats.state = if missing > 0 { SyncState::Underrun } else { SyncState::Locked };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+    const FRAMES: usize = 240; // 5 ms
+
+    /// Drive a scheduler the way the net/audio split does: virtual time
+    /// `ns` is both the local (presentation) clock and, through an identity
+    /// clock map, the sender clock, so a packet captured at `ns` carries
+    /// that pts and the first sample the sender has reached by then.
+    struct Live {
+        sched: Scheduler,
+        ns: i64,
+        next_sample: u64,
+        no_clock: bool,
+    }
+
+    impl Live {
+        fn new() -> Self {
+            let mut cfg = ReceiverConfig::new(RATE, 2, RATE);
+            cfg.target_delay_ns = 100_000_000;
+            Self { sched: Scheduler::new(cfg), ns: 10_000_000_000, next_sample: 0, no_clock: false }
+        }
+
+        /// One 5 ms tick of a live sender: emit a packet captured now, then
+        /// render the 5 ms that just passed.
+        fn tick(&mut self) -> ReceiverStats {
+            let p = PacketHeader {
+                session: 1,
+                first_sample: self.next_sample,
+                pts_ns: self.ns,
+                sample_rate: RATE,
+                channels: 2,
+                frames: FRAMES as u16,
+            };
+            self.sched.on_audio(&p, &[0.5; FRAMES * 2]);
+            self.next_sample += FRAMES as u64;
+            let map = if self.no_clock { ClockMap::default() } else { ClockMap::identity() };
+            let mut out = [0.0f32; FRAMES * 2];
+            self.sched.render(&mut out, self.ns, &map);
+            self.ns += 5_000_000;
+            self.sched.stats()
+        }
+
+        fn run(&mut self, ticks: usize) -> ReceiverStats {
+            let mut s = self.sched.stats();
+            for _ in 0..ticks {
+                s = self.tick();
+            }
+            s
+        }
+    }
+
+    /// Regression: a real Windows receiver stalled forever after a ~300 ms
+    /// Wi-Fi burst forced a ~5 s clock re-fit. While the clock is not ready
+    /// the read head is frozen, so packets arriving more than the jitter
+    /// buffer's capacity ahead of it are rejected as TooFarAhead; once the
+    /// clock refits, the schedule target is past the newest held frame and
+    /// the buffering wait can never end. The scheduler must skip the hole.
+    #[test]
+    fn skips_unrecoverable_hole_after_long_clock_refit() {
+        let mut live = Live::new();
+        // Settle into lock.
+        let s = live.run(400); // 2 s
+        assert_eq!(s.state, SyncState::Locked, "settled: {s:?}");
+
+        // The burst: clock unready for 6.5 s while the sender keeps
+        // streaming (stream position advances well past the frozen read
+        // head, more than the ~5.5 s jitter buffer, so late arrivals start
+        // being dropped).
+        live.no_clock = true;
+        live.run(1300); // 6.5 s
+        live.no_clock = false;
+        let s = live.sched.stats();
+        assert_eq!(s.state, SyncState::WaitingClock);
+        assert!(s.dropped_packets > 0, "frozen head must reject packets: {s:?}");
+
+        // Clock refit: the hole (~0.9 s) exceeds the grace period, so the
+        // next tick must skip it rather than wedge in Buffering.
+        let s = live.tick();
+        assert_ne!(s.state, SyncState::Buffering, "must skip the hole: {s:?}");
+        assert!(s.resyncs > 0, "skipping counts as a re-seek: {s:?}");
+
+        // Playback resumes at the live edge within the target delay.
+        let s = live.run(80); // 0.4 s
+        assert_eq!(s.state, SyncState::Locked, "recovered: {s:?}");
+        assert!(s.buffer_ms > 0.0, "buffer refilled: {s:?}");
+        assert!(s.sync_error_us.abs() < 500.0, "back on schedule: {s:?}");
+    }
+
+    /// A hole inside the grace period is left to the normal buffering wait
+    /// (resends can still fill it); it must not be skipped on the spot.
+    #[test]
+    fn small_hole_still_buffers() {
+        let mut live = Live::new();
+        live.run(400); // settle, 2 s
+
+        // Clock unready just long enough to freeze `end` with the target
+        // only ~0.24 s past it (5.7 s unready, ~5.46 s jitter capacity,
+        // 0.1 s delay) — inside the 0.5 s grace.
+        live.no_clock = true;
+        live.run(1140); // 5.7 s
+        live.no_clock = false;
+
+        let s = live.tick();
+        assert_eq!(s.state, SyncState::Buffering, "small hole keeps waiting: {s:?}");
+        assert_eq!(s.resyncs, 0, "waiting is not a re-seek: {s:?}");
+
+        // Nothing refills a hole the sender will not resend, so once the
+        // hole grows past the grace the skip must still fire.
+        let s = live.run(120); // 0.6 s
+        assert!(s.resyncs > 0, "grace exceeded -> skip: {s:?}");
+    }
+
+    /// The unrecoverable-skip must not fire during ordinary startup, where
+    /// the target sits past `end` simply because only a few packets have
+    /// arrived — there waiting is correct and must stay silent.
+    #[test]
+    fn still_buffers_during_startup() {
+        let mut live = Live::new();
+        let s = live.run(3);
+        assert_eq!(s.state, SyncState::Buffering, "startup waits: {s:?}");
+        assert_eq!(s.resyncs, 0, "waiting is not a re-seek: {s:?}");
     }
 }

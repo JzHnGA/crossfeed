@@ -85,7 +85,7 @@ fn state_str(s: SyncState) -> &'static str {
 
 fn line(s: &ReceiverStats) -> String {
     format!(
-        "{:<13} err {:>+8.1} µs  corr {:>+7.1} ppm  drift {:>+7.2} ppm  buf {:>4.0} ms  rtt {:>5.2} ms  late {} lost {} resync {}",
+        "{:<13} err {:>+8.1} µs  corr {:>+7.1} ppm  drift {:>+7.2} ppm  buf {:>4.0} ms  rtt {:>5.2} ms  late {} drop {} lost {} resync {}",
         state_str(s.state),
         s.sync_error_us,
         s.correction_ppm,
@@ -93,6 +93,7 @@ fn line(s: &ReceiverStats) -> String {
         s.buffer_ms,
         s.clock.rtt_min_ns as f64 / 1e6,
         s.late_packets,
+        s.dropped_packets,
         s.missing_frames,
         s.resyncs
     )
@@ -160,8 +161,8 @@ pub fn send(a: &Args) -> R {
         for p in peers {
             match p.report {
                 Some(r) => println!(
-                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  recovered {}  gaps {}  late {}  lost {}  resync {}  out {} ({}, {:.0} ms)",
-                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.recovered, r.abandoned, r.late_packets, r.missing_frames, r.resyncs,
+                    "        {:<24} err {:>+8.1} µs  drift {:>+7.2} ppm  buf {:>4.0} ms  recovered {}  gaps {}  late {}  drop {}  lost {}  resync {}  out {} ({}, {:.0} ms)",
+                    p.name, r.sync_error_us, r.drift_ppm, r.buffer_ms, r.recovered, r.abandoned, r.late_packets, r.dropped_packets, r.missing_frames, r.resyncs,
                     r.output, crossfeed_audio::Transport::from_u8(r.transport).label(), r.output_latency_ms
                 ),
                 None => println!("        {:<24} (no report yet)", p.name),
