@@ -206,12 +206,10 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     }
                     Ok(Message::SetVolume { volume, muted, .. }) => lvl.set(volume, muted),
                     Ok(Message::SetChannel { channel, .. }) => lvl.set_channel(channel),
-                    Ok(Message::SysBoost { on: true, .. }) => {
-                        if boosted.is_none() {
-                            let name = meta.lock().unwrap().name.clone();
-                            let name = if name.is_empty() { crossfeed_audio::default_output_name().unwrap_or_default() } else { name };
-                            boosted = sysvol::boost(&name).map(|s| (s, Instant::now()));
-                        }
+                    Ok(Message::SysBoost { on: true, .. }) if boosted.is_none() => {
+                        let name = meta.lock().unwrap().name.clone();
+                        let name = if name.is_empty() { crossfeed_audio::default_output_name().unwrap_or_default() } else { name };
+                        boosted = sysvol::boost(&name).map(|s| (s, Instant::now()));
                     }
                     Ok(Message::SysBoost { on: false, .. }) => {
                         if let Some((saved, _)) = boosted.take() {
