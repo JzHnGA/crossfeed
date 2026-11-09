@@ -585,6 +585,18 @@ impl SenderHandle {
         Ok(())
     }
 
+    /// Calibration: ask a receiver to raise its OS output volume to 100 %
+    /// (`on`) or put it back (`!on`).
+    pub fn set_peer_sys_boost(&self, addr: SocketAddr, on: bool) -> Result<(), Error> {
+        let peers = self.shared.peers.lock().unwrap();
+        let peer = peers.get(&addr).ok_or("no such receiver")?;
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
+        Message::SysBoost { session: self.session, on }.encode(&mut out);
+        peer.sealer.seal(&out, &mut sealed);
+        self.socket.send_to(&sealed, addr)?;
+        Ok(())
+    }
+
     /// Set which channel a receiver plays.
     pub fn set_peer_channel(&self, addr: SocketAddr, channel: crossfeed_core::packet::Channel) -> Result<(), Error> {
         let peers = self.shared.peers.lock().unwrap();
@@ -657,11 +669,8 @@ impl SenderHandle {
     /// offsets so everything is heard at once. Blocks while the mic records.
     /// The device with the largest delay becomes the reference (offset 0).
     pub fn run_calibration(&self, devices: &[CalibrationDevice]) -> Result<Vec<CalibrationOutcome>, Error> {
-        use crossfeed_core::calibrate;
-
         const CLICKS: usize = 6;
         const LEAD_NS: i64 = 300_000_000;
-        let mic_duration = Duration::from_secs_f64(CLICKS as f64 * calibrate::CLICK_INTERVAL_S + 1.0);
 
         // Remember current volumes (and offsets) to restore afterwards.
         let local_vol = self.local_volume();
@@ -680,11 +689,34 @@ impl SenderHandle {
             let _ = self.set_peer_volume(*a, 0.0, true);
         }
 
+        // Raise every device's OS volume to 100 % so quiet or distant
+        // speakers still reach the microphone (Crossfeed's own gain is muted
+        // above, so nothing gets louder until a device is measured). Sent
+        // twice: it is a single UDP datagram.
+        let local_boost = self
+            .local_output_name()
+            .map(|n| if n.is_empty() { crossfeed_audio::default_output_name().unwrap_or_default() } else { n })
+            .and_then(|n| crossfeed_audio::sysvol::boost(&n));
+        for _ in 0..2 {
+            for (a, _) in &peer_vols {
+                let _ = self.set_peer_sys_boost(*a, true);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+
         // Measure each device in turn. Volumes are restored no matter how
         // this returns (e.g. no microphone).
-        let measured = self.measure_devices(devices, CLICKS, LEAD_NS, mic_duration);
+        let measured = self.measure_devices(devices, CLICKS, LEAD_NS);
 
-        // Restore volumes.
+        // Restore OS volumes, then Crossfeed volumes.
+        for _ in 0..2 {
+            for (a, _) in &peer_vols {
+                let _ = self.set_peer_sys_boost(*a, false);
+            }
+        }
+        if let Some(saved) = local_boost {
+            saved.restore();
+        }
         if let Some((v, m)) = local_vol {
             self.set_local_volume(v, m);
         }
@@ -736,7 +768,6 @@ impl SenderHandle {
         devices: &[CalibrationDevice],
         clicks: usize,
         lead_ns: i64,
-        mic_duration: Duration,
     ) -> Result<Vec<(CalibrationDevice, f64)>, Error> {
         use crossfeed_core::calibrate;
         let rate = self.shared.rate;
@@ -752,21 +783,6 @@ impl SenderHandle {
             }
             std::thread::sleep(Duration::from_millis(150));
 
-            // Schedule the train first, then start the microphone: the
-            // clicks must be playing while the mic is recording.
-            let (cal_tx, cal_rx) = capture_channel(rate, channels);
-            let first_capture_ns = now_ns() + lead_ns;
-            *self.shared.calibration_source.lock().unwrap() = Some(cal_rx);
-            let train = calibrate::click_train(rate, clicks);
-            let feeder = std::thread::Builder::new()
-                .name("cf-cal-feed".into())
-                .spawn(move || feed_clicks(rate, channels, &train, first_capture_ns, cal_tx))
-                .map_err(|e| Box::new(e) as Error)?;
-            let mic_res = crossfeed_audio::mic::capture(mic_duration);
-            self.shared.calibration_source.lock().unwrap().take();
-            let _ = feeder.join();
-            let mic = mic_res?;
-
             let offset_ns = match dev.addr {
                 None => self.local_offset_ns.load(Ordering::Relaxed),
                 Some(addr) => self
@@ -779,11 +795,39 @@ impl SenderHandle {
                     .map(|r| r.user_offset_ms as f64 * 1e6)
                     .unwrap_or(0.0) as i64,
             };
+            let target_delay_ns = self.shared.target_delay_ns.load(Ordering::Relaxed);
+
+            // Record long enough for the whole train to arrive: it is only
+            // heard after the lead, the shared delay (raised for Bluetooth),
+            // any positive trim and up to a click interval of extra latency.
+            let scheduled_s = (lead_ns + target_delay_ns + offset_ns.max(0)) as f64 / 1e9;
+            let mic_duration =
+                Duration::from_secs_f64(scheduled_s + (clicks as f64 + 1.0) * calibrate::CLICK_INTERVAL_S + 0.5);
+
+            // Schedule the train first, then start the microphone: the
+            // clicks must be playing while the mic is recording. The train
+            // is mono; the stream is interleaved, so copy it to every channel
+            // (fed as-is it would play at `channels`× speed and pitch).
+            let (cal_tx, cal_rx) = capture_channel(rate, channels);
+            let first_capture_ns = now_ns() + lead_ns;
+            *self.shared.calibration_source.lock().unwrap() = Some(cal_rx);
+            let train: Vec<f32> = calibrate::click_train(rate, clicks)
+                .into_iter()
+                .flat_map(|v| std::iter::repeat(v).take(channels))
+                .collect();
+            let feeder = std::thread::Builder::new()
+                .name("cf-cal-feed".into())
+                .spawn(move || feed_clicks(rate, channels, &train, first_capture_ns, cal_tx))
+                .map_err(|e| Box::new(e) as Error)?;
+            let mic_res = crossfeed_audio::mic::capture(mic_duration);
+            self.shared.calibration_source.lock().unwrap().take();
+            let _ = feeder.join();
+            let mic = mic_res?;
             // Scheduler target = capture + shared_delay + offset. The
             // microphone may run at a different rate than the engine, so
             // both the template and the expected position use its rate.
             let mic_rate = mic.sample_rate;
-            let expected_first_ns = first_capture_ns + self.shared.target_delay_ns.load(Ordering::Relaxed) + offset_ns;
+            let expected_first_ns = first_capture_ns + target_delay_ns + offset_ns;
             let expected_first = (expected_first_ns - mic.start_ns) as f64 * mic_rate as f64 / 1e9;
             let template = calibrate::click_template(mic_rate);
             let delay = calibrate::detect_delay(&mic.samples, mic_rate, &template, expected_first, clicks);

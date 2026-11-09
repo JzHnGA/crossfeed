@@ -222,6 +222,12 @@ Milestone 5 (mic calibration) and 6 (signing / auto-update) are in: the app's
 offsets; the updater plugin and signing config are wired but inactive until
 your certificates are added — see `docs/signing.md`.
 
+During calibration every device's **OS volume** (the system sound slider,
+not just Crossfeed's gain) is raised to 100 % and unmuted, then restored
+afterwards (a receiver restores it on its own after 90 s if the sender
+disappears). Clicks are detected relative to the recording's noise floor, so
+a quiet speaker across the room is found as reliably as the laptop's own.
+
 ## Running the app
 
 ```sh

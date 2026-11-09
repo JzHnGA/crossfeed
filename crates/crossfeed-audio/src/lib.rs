@@ -6,6 +6,7 @@ pub mod clock;
 pub mod output;
 pub mod sleep;
 pub mod system;
+pub mod sysvol;
 #[cfg(target_os = "macos")]
 pub mod hal_source;
 #[cfg(target_os = "ios")]

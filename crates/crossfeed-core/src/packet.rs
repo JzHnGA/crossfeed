@@ -14,6 +14,7 @@
 //! setoffset offset_ns i64                                   sender → receiver: manual trim
 //! setvolume volume f32 | muted u8                           sender → receiver: output level
 //! setchannel channel u8 (see [`Channel`])                   sender → receiver: which channel to play
+//! sysboost  on u8                                           sender → receiver: OS volume to 100 % (1) / restore (0), for calibration
 //! pairreq   nonce u64 | name_len u8 | name | spake (33 B)   receiver → sender, plaintext
 //! pairrsp   nonce u64 | spake (33 B) | confirm (32 B)       sender → receiver, plaintext
 //! pairrej   nonce u64 | reason u8                           sender → receiver, plaintext
@@ -69,6 +70,8 @@ pub fn is_sealed(buf: &[u8]) -> bool {
 const REPORT_LEN: usize = 4 * 7 + 8 * 4 + 4 + 1 + 8 * 2 + 4 + 1 + crate::spectrum::BANDS + 1 + 4 + 1 + 1;
 const KIND_SET_VOLUME: u8 = 14;
 const KIND_SET_CHANNEL: u8 = 15;
+/// New kind, same protocol version: older receivers ignore it as unknown.
+const KIND_SYS_BOOST: u8 = 16;
 
 /// Which part of the stereo stream a device plays (on all its speakers).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +188,9 @@ pub enum Message {
     SetOffset { session: u32, offset_ns: i64 },
     SetVolume { session: u32, volume: f32, muted: bool },
     SetChannel { session: u32, channel: Channel },
+    /// Calibration: raise the receiver's OS output volume to 100 % (`on`),
+    /// or put it back as it was (`!on`).
+    SysBoost { session: u32, on: bool },
     PairRequest { nonce: u64, name: String, spake: Vec<u8> },
     PairResponse { nonce: u64, spake: Vec<u8>, confirm: [u8; 32] },
     PairReject { nonce: u64, reason: u8 },
@@ -322,6 +328,10 @@ impl Message {
             Message::SetChannel { session, channel } => {
                 put_common(out, KIND_SET_CHANNEL, *session);
                 out.push(*channel as u8);
+            }
+            Message::SysBoost { session, on } => {
+                put_common(out, KIND_SYS_BOOST, *session);
+                out.push(*on as u8);
             }
             Message::SetVolume { session, volume, muted } => {
                 put_common(out, KIND_SET_VOLUME, *session);
@@ -499,6 +509,10 @@ impl Message {
                 let c = *buf.get(8).ok_or(DecodeError::TooShort)?;
                 Ok(Message::SetChannel { session, channel: Channel::from_u8(c) })
             }
+            KIND_SYS_BOOST => {
+                let on = *buf.get(8).ok_or(DecodeError::TooShort)?;
+                Ok(Message::SysBoost { session, on: on != 0 })
+            }
             KIND_SET_VOLUME => {
                 if buf.len() < COMMON_LEN + 5 {
                     return Err(DecodeError::TooShort);
@@ -633,6 +647,8 @@ mod tests {
             Message::SetOffset { session: 7, offset_ns: -4_200_000 },
             Message::SetVolume { session: 7, volume: 0.35, muted: false },
             Message::SetChannel { session: 7, channel: Channel::Left },
+            Message::SysBoost { session: 7, on: true },
+            Message::SysBoost { session: 7, on: false },
             Message::PairRequest { nonce: u64::MAX - 3, name: "客厅 pc".into(), spake: vec![9; 33] },
             Message::PairResponse { nonce: 5, spake: vec![1; 33], confirm: [7; 32] },
             Message::PairReject { nonce: 5, reason: REJECT_RATE_LIMIT },

@@ -101,7 +101,7 @@ fn windows_transport(name: &str) -> Option<Transport> {
 }
 
 #[cfg(target_os = "macos")]
-mod mac {
+pub(crate) mod mac {
     use std::ptr::NonNull;
 
     use objc2::rc::Retained;
@@ -142,8 +142,13 @@ mod mac {
         }
     }
 
+    /// The Core Audio device whose name is `want`.
+    pub(crate) fn device_named(want: &str) -> Option<AudioObjectID> {
+        devices().into_iter().find(|&id| name(id).as_deref() == Some(want))
+    }
+
     pub fn transport(want: &str) -> Option<Transport> {
-        let id = devices().into_iter().find(|&id| name(id).as_deref() == Some(want))?;
+        let id = device_named(want)?;
         let t: u32 = unsafe { get(id, kAudioDevicePropertyTransportType, None).ok()? };
         #[allow(non_upper_case_globals)]
         Some(match t {

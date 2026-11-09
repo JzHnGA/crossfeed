@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crossfeed_audio::sysvol::{self, SavedVolume};
 use crossfeed_audio::{now_ns, Route, Transport};
 use crossfeed_audio::sleep::{inhibit_sleep, SleepGuard};
 use crossfeed_core::loss::{LossStats, LossTracker};
@@ -64,6 +65,8 @@ const CLOCK_INTERVAL: Duration = Duration::from_millis(25);
 const SUBSCRIBE_INTERVAL: Duration = Duration::from_secs(1);
 /// Reports carry the spectrum display, so 10 Hz keeps it lively.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+/// Longest a calibration may hold this device's OS volume at 100 %.
+const SYS_BOOST_MAX: Duration = Duration::from_secs(90);
 
 pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     let socket = sock::udp(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))?;
@@ -147,6 +150,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let (net, loss, stop, sender) = (net.clone(), loss.clone(), stop.clone(), opts.sender);
         let (test_outage, recovery) = (opts.test_outage, opts.recovery);
         let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
+        let meta = meta.clone();
         let recorder = opts.record_clock.map(|p| {
             let mut f = std::fs::File::create(&p).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
             use std::io::Write;
@@ -160,7 +164,16 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
             let mut out = Vec::with_capacity(300);
             let (mut plain, mut sealed) = (Vec::with_capacity(2048), Vec::with_capacity(400));
             let started = now_ns();
+            // OS volume raised for calibration, to put back afterwards.
+            let mut boosted: Option<(SavedVolume, Instant)> = None;
             while !stop.load(Ordering::Relaxed) {
+                // Never leave a speaker at 100 % if the sender vanished
+                // mid-calibration (a full run takes well under a minute).
+                if boosted.as_ref().is_some_and(|(_, at)| at.elapsed() >= SYS_BOOST_MAX) {
+                    if let Some((saved, _)) = boosted.take() {
+                        saved.restore();
+                    }
+                }
                 let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
                 let t4 = now_ns();
                 if from != sender {
@@ -193,6 +206,18 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     }
                     Ok(Message::SetVolume { volume, muted, .. }) => lvl.set(volume, muted),
                     Ok(Message::SetChannel { channel, .. }) => lvl.set_channel(channel),
+                    Ok(Message::SysBoost { on: true, .. }) => {
+                        if boosted.is_none() {
+                            let name = meta.lock().unwrap().name.clone();
+                            let name = if name.is_empty() { crossfeed_audio::default_output_name().unwrap_or_default() } else { name };
+                            boosted = sysvol::boost(&name).map(|s| (s, Instant::now()));
+                        }
+                    }
+                    Ok(Message::SysBoost { on: false, .. }) => {
+                        if let Some((saved, _)) = boosted.take() {
+                            saved.restore();
+                        }
+                    }
                     Ok(Message::SetOffset { offset_ns: ns, .. }) => {
                         offset_ns.store(ns, Ordering::Relaxed);
                         net.lock().unwrap().set_user_offset_ns(ns);
@@ -212,6 +237,9 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     }
                     _ => {}
                 }
+            }
+            if let Some((saved, _)) = boosted.take() {
+                saved.restore();
             }
         })?);
     }
