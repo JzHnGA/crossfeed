@@ -12,6 +12,7 @@ fn receiver(port: u16, code: &str) -> Result<crossfeed_net::ReceiverHandle, cros
         name: "test-rx".into(),
         sender: SocketAddr::from(([127, 0, 0, 1], port)),
         output: None,
+        strict_output: false,
         route: Route::Stereo,
         user_offset_ns: 0,
         advertise: false,

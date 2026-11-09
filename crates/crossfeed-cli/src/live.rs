@@ -216,6 +216,10 @@ pub fn receive(a: &Args) -> R {
         volume: a.num("volume", 100.0) as f32 / 100.0,
         name: a.str("name").unwrap_or_else(device_name),
         sender,
+        // An explicitly named output never falls back to the default
+        // (e.g. a Bluetooth speaker that dropped would otherwise move to the
+        // laptop speakers); it waits silently and reattaches instead.
+        strict_output: a.str("output").is_some(),
         output: a.str("output").or_else(crossfeed_audio::system::suggested_local_output),
         route,
         user_offset_ns: (a.num("offset", 0.0) * 1e6) as i64,
@@ -240,7 +244,8 @@ pub fn receive(a: &Args) -> R {
     run_loop(a, |t| {
         h.maintain();
         let l = h.loss_stats();
-        println!("[{t:>5.0}s] {}  recovered {} gaps {}", line(&h.stats()), l.recovered, l.abandoned)
+        let out = h.output_error().map(|e| format!("  · no output: {e}")).unwrap_or_default();
+        println!("[{t:>5.0}s] {}  recovered {} gaps {}{out}", line(&h.stats()), l.recovered, l.abandoned)
     });
     Ok(())
 }

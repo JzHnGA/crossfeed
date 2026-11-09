@@ -25,6 +25,10 @@ pub struct ReceiverOptions {
     pub name: String,
     pub sender: SocketAddr,
     pub output: Option<String>,
+    /// Play only on `output`: if it is missing (a Bluetooth speaker that
+    /// dropped), stay silent and reattach when it returns, instead of
+    /// falling back to the system default.
+    pub strict_output: bool,
     pub route: Route,
     pub user_offset_ns: i64,
     pub advertise: bool,
@@ -134,7 +138,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     cfg.user_offset_ns = opts.user_offset_ns;
     let (net, audio) = rt::split(cfg, false);
     let (lvl, writer) = level(48_000, opts.volume, false, opts.gain);
-    let playback = Playback::start(opts.output.clone(), opts.route, audio, writer)?;
+    let playback = Playback::start(opts.output.clone(), opts.route, audio, writer, opts.strict_output)?;
     let meta = playback.meta();
     let net = Arc::new(Mutex::new(net));
     // Lost packets stay playable for about the shared delay; stop asking
@@ -376,6 +380,17 @@ impl ReceiverHandle {
 
     pub fn output_name(&self) -> String {
         self.playback.lock().unwrap().name()
+    }
+
+    /// Why the output is not playing (device missing, stream failed), or
+    /// `None` while it plays.
+    pub fn output_error(&self) -> Option<String> {
+        let p = self.playback.lock().unwrap();
+        if p.is_playing() {
+            None
+        } else {
+            Some(p.last_error.clone().unwrap_or_else(|| "output not available".into()))
+        }
     }
 
     pub fn output_rate(&self) -> u32 {

@@ -158,7 +158,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
             cfg.user_offset_ns = opts.local_offset_ns;
             let (net, audio) = rt::split(cfg, true);
             let (lvl, writer) = level(48_000, opts.local_volume, false, opts.local_gain);
-            let playback = Playback::start(dev.clone(), Route::Stereo, audio, writer)?;
+            let playback = Playback::start(dev.clone(), Route::Stereo, audio, writer, false)?;
             Some((Arc::new(Mutex::new(net)), Mutex::new(playback), lvl))
         }
     };

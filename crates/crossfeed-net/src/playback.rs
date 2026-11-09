@@ -44,6 +44,11 @@ pub struct Playback {
     choice: Option<String>,
     route: Route,
     target: Option<String>,
+    /// A chosen device that is missing stays silent (and is retried every
+    /// second) instead of falling back to the system default — for an output
+    /// that must never play somewhere else, like one of several Bluetooth
+    /// speakers driven from one computer.
+    strict: bool,
     last_check: Instant,
     pub rebuilds: u64,
     pub last_error: Option<String>,
@@ -56,7 +61,10 @@ fn resolve(choice: &Option<String>) -> Option<String> {
 }
 
 impl Playback {
-    pub fn start(choice: Option<String>, route: Route, audio: AudioSide, writer: LevelWriter) -> Result<Self, Error> {
+    /// `strict`: see the `strict` field. A strict playback whose device is
+    /// missing still starts (silent) and attaches when the device appears.
+    pub fn start(choice: Option<String>, route: Route, audio: AudioSide, writer: LevelWriter, strict: bool) -> Result<Self, Error> {
+        let strict = strict && choice.is_some();
         let mut p = Self {
             player: Arc::new(Mutex::new(Player { audio, writer })),
             meta: Arc::new(Mutex::new(OutputMeta::default())),
@@ -64,19 +72,26 @@ impl Playback {
             target: resolve(&choice),
             choice,
             route,
+            strict,
             last_check: Instant::now(),
             rebuilds: 0,
             last_error: None,
         };
-        p.open()?;
+        match p.open() {
+            Ok(()) => {}
+            Err(e) if strict => p.last_error = Some(e.to_string()),
+            Err(e) => return Err(e),
+        }
         Ok(p)
     }
 
     fn open(&mut self) -> Result<(), Error> {
         self.output = None; // stop callbacks before re-pointing the scheduler
+        let strict = self.strict;
         let device = open_output(self.target.as_deref()).or_else(|e| {
-            // A chosen device that vanished: fall back to the default.
-            if self.target.is_some() {
+            // A chosen device that vanished: fall back to the default
+            // (unless this output must only ever play on that device).
+            if self.target.is_some() && !strict {
                 open_output(None)
             } else {
                 Err(e)
@@ -117,10 +132,18 @@ impl Playback {
 
     /// Pick an output (`None` = follow the system default).
     pub fn set_choice(&mut self, choice: Option<String>) -> Result<(), Error> {
+        if choice.is_none() {
+            self.strict = false;
+        }
         self.choice = choice;
         self.target = resolve(&self.choice);
         self.rebuilds += 1;
         self.open()
+    }
+
+    /// An output stream is open and has not failed.
+    pub fn is_playing(&self) -> bool {
+        self.output.as_ref().is_some_and(|o| !o.failed())
     }
 
     pub fn meta(&self) -> Arc<Mutex<OutputMeta>> {

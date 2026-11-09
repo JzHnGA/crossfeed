@@ -77,7 +77,8 @@ export async function runSimulation(input: SimInput): Promise<SimResult> {
 export interface LiveDevice {
   id: string;
   name: string;
-  kind: "local" | "remote" | "self";
+  /** "extra": a further speaker this receiving computer also plays on. */
+  kind: "local" | "remote" | "self" | "extra";
   state: EngineState;
   syncErrorUs: number;
   maxErrorUs: number;
@@ -102,6 +103,8 @@ export interface LiveDevice {
   outputLatencyMs: number;
   /** Local devices: chosen output, null = following the system default. */
   outputChoice: string | null;
+  /** Why this device's output is silent (speaker disconnected, …). */
+  outputError: string | null;
   series: [number, number][];
 }
 
@@ -167,6 +170,8 @@ export const liveApi = {
   spectra: async () => (need(), invoke<Spectra>("live_spectra")),
   outputs: async () => (need(), invoke<OutputItem[]>("live_outputs")),
   setOutput: async (id: string, name: string | null) => (need(), invoke<void>("live_set_output", { id, name })),
+  addOutput: async (name: string) => (need(), invoke<void>("live_add_output", { name })),
+  removeOutput: async (id: string) => (need(), invoke<void>("live_remove_output", { id })),
   setAutoDelay: async (on: boolean) => (need(), invoke<void>("live_set_auto_delay", { on })),
   setDelay: async (ms: number) => (need(), invoke<void>("live_set_delay", { ms })),
 };

@@ -257,6 +257,16 @@ async fn live_set_output(state: Live<'_>, id: String, name: Option<String>) -> R
 }
 
 #[tauri::command]
+async fn live_add_output(state: Live<'_>, name: String) -> Result<(), String> {
+    blocking!(state, |s| s.add_output(name))?
+}
+
+#[tauri::command]
+async fn live_remove_output(state: Live<'_>, id: String) -> Result<(), String> {
+    blocking!(state, |s| s.remove_output(id))?
+}
+
+#[tauri::command]
 async fn live_set_auto_delay(state: Live<'_>, on: bool) -> Result<(), String> {
     blocking!(state, |s| s.set_auto_delay(on))?
 }
@@ -293,6 +303,8 @@ pub fn run() {
             live_spectra,
             live_outputs,
             live_set_output,
+            live_add_output,
+            live_remove_output,
             live_set_auto_delay,
             live_calibrate
         ])

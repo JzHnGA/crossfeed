@@ -314,6 +314,30 @@ export function setOutput(id: string, name: string | null) {
   liveApi.setOutput(id, name).then(poll).catch(fail);
 }
 
+/** Receiver: also play on another speaker of this computer, in sync. */
+export async function addOutput(name: string) {
+  live.busy = true;
+  live.error = "";
+  try {
+    await liveApi.addOutput(name);
+    await poll();
+  } catch (e) {
+    fail(e);
+  } finally {
+    live.busy = false;
+  }
+}
+
+export function removeOutput(id: string) {
+  liveApi.removeOutput(id).then(poll).catch(fail);
+}
+
+/** Receiver: whether this computer's own output plays too (mute, level kept). */
+export function setPlayHere(on: boolean) {
+  const me = live.status?.devices.find((d) => d.kind === "self");
+  if (me) setVolume(me.id, me.name, me.volume, !on);
+}
+
 export function setAutoDelay(on: boolean) {
   if (live.status) live.status.autoDelay = on;
   liveApi.setAutoDelay(on).then(poll).catch(fail);

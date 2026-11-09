@@ -86,6 +86,8 @@ pub struct LiveDevice {
     pub output_latency_ms: f64,
     /// Chosen output (`None` = following the system default). Local devices only.
     pub output_choice: Option<String>,
+    /// Why this device's output is silent (speaker disconnected, …).
+    pub output_error: Option<String>,
     pub series: Vec<(f64, f64)>,
 }
 
@@ -171,6 +173,8 @@ enum Cmd {
     Output(String, Option<String>, Reply<Result<(), String>>),
     AutoDelay(bool, Reply<Result<(), String>>),
     Calibrate(Reply<Result<Vec<CalibrationResult>, String>>),
+    AddOutput(String, Reply<Result<(), String>>),
+    RemoveOutput(String, Reply<Result<(), String>>),
 }
 
 pub struct LiveService {
@@ -229,6 +233,14 @@ impl LiveService {
     pub fn spectra(&self) -> Spectra {
         self.call(Cmd::Spectra).unwrap_or_default()
     }
+    /// Receiver: also play on another output of this computer (e.g. a
+    /// second Bluetooth speaker), in sync, as a device of its own.
+    pub fn add_output(&self, name: String) -> Result<(), String> {
+        self.call(|t| Cmd::AddOutput(name, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn remove_output(&self, id: String) -> Result<(), String> {
+        self.call(|t| Cmd::RemoveOutput(id, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
     pub fn set_delay(&self, ms: f64) -> Result<(), String> {
         self.call(|t| Cmd::Delay(ms, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
@@ -271,7 +283,42 @@ pub fn devices() -> Result<Vec<Peer>, String> {
 enum Session {
     Idle,
     Sender { handle: SenderHandle, capture: Box<dyn Capture>, local_offset_ms: f64 },
-    Receiver { handle: ReceiverHandle, sender_name: String, sender_addr: SocketAddr },
+    Receiver { handle: ReceiverHandle, sender_name: String, sender_addr: SocketAddr, code: String, extras: Vec<Extra> },
+}
+
+/// A further output of this receiving computer (another Bluetooth speaker),
+/// run as a receiver of its own so the sender syncs and calibrates it like
+/// any other device. Id `out:N`.
+struct Extra {
+    id: String,
+    output: String,
+    handle: ReceiverHandle,
+}
+
+impl Session {
+    /// Receiver session: the handle for device `id` ("self" or an extra
+    /// output's `out:N`).
+    fn receiver_for(&self, id: &str) -> Result<&ReceiverHandle, String> {
+        match self {
+            Session::Receiver { handle, extras, .. } => {
+                if id.starts_with("out:") {
+                    extras.iter().find(|e| e.id == id).map(|e| &e.handle).ok_or_else(|| format!("unknown device {id}"))
+                } else {
+                    Ok(handle)
+                }
+            }
+            _ => Err("not receiving".into()),
+        }
+    }
+}
+
+/// Short label for an output: Windows names look like "Headphones (iHome
+/// iBT29)", where the part in parentheses is the device.
+fn short_output(name: &str) -> &str {
+    match (name.rfind('('), name.ends_with(')')) {
+        (Some(i), true) if i + 1 < name.len() - 1 => name[i + 1..name.len() - 1].trim(),
+        _ => name.trim(),
+    }
 }
 
 struct Actor {
@@ -279,11 +326,12 @@ struct Actor {
     started: Instant,
     history: HashMap<String, VecDeque<(f64, f64, bool)>>,
     peak: Option<f32>,
+    next_extra: u32,
 }
 
 impl Default for Actor {
     fn default() -> Self {
-        Self { session: Session::Idle, started: Instant::now(), history: HashMap::new(), peak: None }
+        Self { session: Session::Idle, started: Instant::now(), history: HashMap::new(), peak: None, next_extra: 1 }
     }
 }
 
@@ -372,10 +420,7 @@ impl Actor {
                         Ok(addr) => handle.set_peer_offset_ns(addr, ns).map_err(|e| e.to_string()),
                         Err(_) => Err(format!("unknown device {id}")),
                     },
-                    Session::Receiver { handle, .. } => {
-                        handle.set_user_offset_ns(ns);
-                        Ok(())
-                    }
+                    s @ Session::Receiver { .. } => s.receiver_for(&id).map(|h| h.set_user_offset_ns(ns)),
                     Session::Idle => Err("no live session".into()),
                 };
                 let _ = reply.send(r);
@@ -391,10 +436,7 @@ impl Actor {
                         Ok(addr) => handle.set_peer_volume(addr, volume, muted).map_err(|e| e.to_string()),
                         Err(_) => Err(format!("unknown device {id}")),
                     },
-                    Session::Receiver { handle, .. } => {
-                        handle.set_volume(volume, muted);
-                        Ok(())
-                    }
+                    s @ Session::Receiver { .. } => s.receiver_for(&id).map(|h| h.set_volume(volume, muted)),
                     Session::Idle => Err("no live session".into()),
                 };
                 let _ = reply.send(r);
@@ -410,10 +452,7 @@ impl Actor {
                         Ok(addr) => handle.set_peer_channel(addr, c).map_err(|e| e.to_string()),
                         Err(_) => Err(format!("unknown device {id}")),
                     },
-                    Session::Receiver { handle, .. } => {
-                        handle.set_channel(c);
-                        Ok(())
-                    }
+                    s @ Session::Receiver { .. } => s.receiver_for(&id).map(|h| h.set_channel(c)),
                     Session::Idle => Err("no live session".into()),
                 };
                 let _ = reply.send(r);
@@ -421,6 +460,9 @@ impl Actor {
             Cmd::Output(id, name, reply) => {
                 let r = match &self.session {
                     Session::Sender { handle, .. } if id == "local" => handle.set_local_output(name).map_err(|e| e.to_string()),
+                    Session::Receiver { .. } if id.starts_with("out:") => {
+                        Err("remove this speaker and add the other one instead".into())
+                    }
                     Session::Receiver { handle, .. } => handle.set_output(name).map_err(|e| e.to_string()),
                     Session::Idle => Err("no live session".into()),
                     _ => Err("a remote device's output can only be chosen on that device".into()),
@@ -451,9 +493,11 @@ impl Actor {
                         }
                         Spectra { source: Some(handle.source_spectrum().to_vec()), devices }
                     }
-                    Session::Receiver { handle, .. } => Spectra {
+                    Session::Receiver { handle, extras, .. } => Spectra {
                         source: None,
-                        devices: vec![SpectrumFrame { id: "self".into(), bands: handle.spectrum().to_vec(), muted: handle.volume().1 }],
+                        devices: std::iter::once(SpectrumFrame { id: "self".into(), bands: handle.spectrum().to_vec(), muted: handle.volume().1 })
+                            .chain(extras.iter().map(|e| SpectrumFrame { id: e.id.clone(), bands: e.handle.spectrum().to_vec(), muted: e.handle.volume().1 }))
+                            .collect(),
                     },
                 };
                 let _ = reply.send(s);
@@ -489,6 +533,53 @@ impl Actor {
                         Ok(())
                     }
                     _ => Err("only the sender sets the shared latency".into()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::AddOutput(output, reply) => {
+                let id = format!("out:{}", self.next_extra);
+                let r = match &mut self.session {
+                    Session::Receiver { handle, sender_addr, code, extras, .. } => {
+                        if output == handle.output_name() || extras.iter().any(|e| e.output == output) {
+                            Err(format!("already playing on {output}"))
+                        } else {
+                            start_receiver(ReceiverOptions {
+                                name: format!("{} · {}", device_name(), short_output(&output)),
+                                sender: *sender_addr,
+                                output: Some(output.clone()),
+                                strict_output: true,
+                                route: Route::Stereo,
+                                user_offset_ns: 0,
+                                advertise: false,
+                                gain: 1.0,
+                                test_outage: None,
+                                recovery: true,
+                                code: code.clone(),
+                                volume: 1.0,
+                                record_clock: None,
+                            })
+                            .map(|h| extras.push(Extra { id, output, handle: h }))
+                            .map_err(|e| e.to_string())
+                        }
+                    }
+                    _ => Err("join a sender first".into()),
+                };
+                if r.is_ok() {
+                    self.next_extra += 1;
+                }
+                let _ = reply.send(r);
+            }
+            Cmd::RemoveOutput(id, reply) => {
+                let r = match &mut self.session {
+                    Session::Receiver { extras, .. } => match extras.iter().position(|e| e.id == id) {
+                        // Dropping the handle stops it and leaves the sender.
+                        Some(i) => {
+                            extras.remove(i);
+                            Ok(())
+                        }
+                        None => Err(format!("unknown device {id}")),
+                    },
+                    _ => Err("not receiving".into()),
                 };
                 let _ = reply.send(r);
             }
@@ -529,18 +620,19 @@ impl Actor {
             name: device_name(),
             sender: sender_addr,
             output: crossfeed_audio::system::suggested_local_output(),
+            strict_output: false,
             route: Route::Stereo,
             user_offset_ns: (r.offset_ms * 1e6) as i64,
             advertise: true,
             gain: if r.mute { 0.0 } else { 1.0 },
             test_outage: None,
             recovery: true,
-            code: r.code,
+            code: r.code.clone(),
             volume: r.volume,
             record_clock: None,
         })?;
         let sender_name = if r.sender_name.is_empty() { sender_addr.to_string() } else { r.sender_name };
-        self.session = Session::Receiver { handle, sender_name, sender_addr };
+        self.session = Session::Receiver { handle, sender_name, sender_addr, code: r.code, extras: Vec::new() };
         Ok(())
     }
 
@@ -590,20 +682,32 @@ impl Actor {
                 }
                 (local, v)
             }
-            Session::Receiver { handle, .. } => {
-                let mut d = from_stats("self", &device_name(), "self", &handle.stats());
-                let l = handle.loss_stats();
-                d.recovered = l.recovered;
-                d.gaps = l.abandoned;
-                d.offset_ms = handle.user_offset_ns() as f64 / 1e6;
-                (d.volume, d.muted) = handle.volume();
-                d.spectrum = handle.spectrum().to_vec();
-                d.channel = handle.channel() as u8;
-                d.output = handle.output_name();
-                d.transport = handle.output_transport().label();
-                d.output_latency_ms = handle.output_latency_ms();
-                d.output_choice = handle.output_choice();
-                (None, vec![d])
+            Session::Receiver { handle, extras, .. } => {
+                let one = |id: &str, name: &str, kind: &'static str, h: &ReceiverHandle| {
+                    let mut d = from_stats(id, name, kind, &h.stats());
+                    let l = h.loss_stats();
+                    d.recovered = l.recovered;
+                    d.gaps = l.abandoned;
+                    d.offset_ms = h.user_offset_ns() as f64 / 1e6;
+                    (d.volume, d.muted) = h.volume();
+                    d.spectrum = h.spectrum().to_vec();
+                    d.channel = h.channel() as u8;
+                    d.output = h.output_name();
+                    d.transport = h.output_transport().label();
+                    d.output_latency_ms = h.output_latency_ms();
+                    d.output_choice = h.output_choice();
+                    d.output_error = h.output_error();
+                    d
+                };
+                let mut v = vec![one("self", &device_name(), "self", handle)];
+                for e in extras {
+                    let mut d = one(&e.id, short_output(&e.output), "extra", &e.handle);
+                    if d.output.is_empty() {
+                        d.output = e.output.clone();
+                    }
+                    v.push(d);
+                }
+                (None, v)
             }
         }
     }
@@ -611,7 +715,12 @@ impl Actor {
     fn sample(&mut self) {
         match &self.session {
             Session::Sender { handle, .. } => handle.maintain(),
-            Session::Receiver { handle, .. } => handle.maintain(),
+            Session::Receiver { handle, extras, .. } => {
+                handle.maintain();
+                for e in extras {
+                    e.handle.maintain();
+                }
+            }
             Session::Idle => {}
         }
         if let Session::Sender { capture, .. } = &self.session {
@@ -675,7 +784,7 @@ impl Actor {
                 s.capture_error = capture.last_error();
                 s.source_spectrum = Some(handle.source_spectrum().to_vec());
             }
-            Session::Receiver { handle, sender_name, sender_addr } => {
+            Session::Receiver { handle, sender_name, sender_addr, .. } => {
                 s.role = "receiver";
                 s.sender_name = Some(sender_name.clone());
                 s.sender_addr = Some(sender_addr.to_string());

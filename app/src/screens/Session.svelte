@@ -258,7 +258,7 @@
       {/if}
 
       {#if liveSel}
-        {@const local = liveSel.kind !== "remote"}
+        {@const local = liveSel.kind === "local" || liveSel.kind === "self"}
         <section class="block">
           <h3 class="label">{t("out.label")}</h3>
           {#if local}
@@ -276,12 +276,15 @@
             <span class="mono">{liveSel.output || "—"}</span>
             <span class="num muted">{liveSel.outputLatencyMs.toFixed(0)} ms {t("out.reported")}</span>
           </p>
+          {#if liveSel.outputError}
+            <p class="help" role="status">{t("multi.offline")}</p>
+          {/if}
           {#if isWireless(liveSel.transport)}
             <p class="help">{t("out.wirelessHint")}</p>
             {#if Math.abs(liveSel.offsetMs) < 0.05}
               <button class="btn try" onclick={() => liveSel && setLiveOffset(liveSel.id, liveSel.name, -150)}>{t("out.try")}</button>
             {/if}
-          {:else if !local}
+          {:else if liveSel.kind === "remote"}
             <p class="help">{t("out.remote")}</p>
           {/if}
         </section>

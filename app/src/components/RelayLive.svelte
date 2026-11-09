@@ -3,12 +3,25 @@
   // and run the session. The one action available at any moment is the
   // yellow button.
   import Readout from "./Readout.svelte";
-  import { live, scan, startSend, join, stop, setDelay, setAutoDelay, delaySync, setAutoConnect, forgetSender } from "../lib/live.svelte";
+  import { live, scan, startSend, join, stop, setDelay, setAutoDelay, delaySync, setAutoConnect, forgetSender, loadOutputs, addOutput, removeOutput, setPlayHere } from "../lib/live.svelte";
   import { session } from "../lib/session.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
   import { scramble } from "../lib/scramble";
+  import { isWireless } from "../lib/api";
 
   let role = $derived(live.status?.role ?? "idle");
+  // Receiver: this computer's own output, and the further speakers it also drives.
+  let me = $derived(live.status?.devices.find((d) => d.kind === "self"));
+  let extras = $derived(live.status?.devices.filter((d) => d.kind === "extra") ?? []);
+  /** Outputs not yet playing: Bluetooth / AirPlay first. */
+  let choosable = $derived(
+    live.outputs
+      .filter((o) => o.name !== live.status?.localOutput && !extras.some((x) => x.output === o.name))
+      .sort((a, b) => Number(isWireless(b.transport)) - Number(isWireless(a.transport))),
+  );
+  $effect(() => {
+    if (role === "receiver") loadOutputs();
+  });
   let senders = $derived(live.peers.filter((p) => p.role === "sender"));
   let codeOk = $derived(/^\d{6}$/.test(live.code.replace(/[\s-]/g, "")));
   let canJoin = $derived(codeOk && (!!live.pick || live.manualAddr.trim().length > 0));
@@ -66,6 +79,35 @@
     <dt>{t("live.address")}</dt><dd class="mono">{live.status.senderAddr}</dd>
     <dt>{t("live.output")}</dt><dd>{live.status.localOutput ?? "—"}</dd>
   </dl>
+  <div class="field">
+    <span class="label">{t("multi.label")}</span>
+    <label class="auto">
+      <input type="checkbox" checked={!(me?.muted ?? false)} onchange={(e) => setPlayHere(e.currentTarget.checked)} /> {t("multi.here")}
+      <span class="muted mono">{live.status.localOutput ?? ""}</span>
+    </label>
+    {#if extras.length}
+      <ul class="extras">
+        {#each extras as x (x.id)}
+          <li>
+            <span class="dot" class:off={!!x.outputError} aria-hidden="true"></span>
+            <span class="x-name">
+              <span class="pname">{x.name}</span>
+              <span class="pmeta">{x.outputError ? t("multi.offline") : t(`state.${x.state}` as const)}</span>
+            </span>
+            <button class="link" onclick={() => removeOutput(x.id)}>{t("multi.remove")}</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <select class="text" onfocus={loadOutputs} disabled={live.busy}
+      onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ""; if (v) addOutput(v); }}>
+      <option value="" selected>{choosable.length || !live.outputs.length ? t("multi.pick") : t("multi.none")}</option>
+      {#each choosable as o (o.name)}
+        <option value={o.name}>{o.name}{isWireless(o.transport) ? ` · ${o.transport === "airplay" ? t("out.airplay") : t("out.bluetooth")}` : ""}</option>
+      {/each}
+    </select>
+    <p class="help">{t("multi.help")}</p>
+  </div>
 {:else}
   {#if !live.canSend}
     <p class="help">{t("live.receiveOnly")}</p>
@@ -215,6 +257,15 @@
   .text { height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); background: var(--surface-base); color: var(--text-strong); min-width: 0; }
   .text:focus-visible { outline: none; border-color: var(--text-strong); box-shadow: inset 0 -2px 0 var(--trace); }
   .code-in { font-size: 22px; letter-spacing: 0.2em; height: 48px; text-align: center; }
+
+  .muted { color: var(--text-muted); font-size: var(--ef-fs-micro); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .extras { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .extras li { display: flex; align-items: center; gap: var(--ef-space-2); padding: var(--ef-space-2) 0; border-top: 1px solid var(--line); }
+  .extras li:last-child { border-bottom: 1px solid var(--line); }
+  .extras .dot { width: 8px; height: 8px; background: var(--locked); flex: none; }
+  .extras .dot.off { background: var(--warn); }
+  .x-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .x-name .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .primary { margin-top: auto; width: 100%; }
   @media (max-width: 760px) { .primary { position: sticky; bottom: var(--ef-space-3); } }
