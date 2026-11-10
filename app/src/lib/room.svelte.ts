@@ -39,6 +39,10 @@ function save() {
 let publisher: ((json: string) => void) | null = null;
 /** Device names in the current session; the shared copy only carries these. */
 let known: Set<string> | null = null;
+/** The session's device roster: published by the sender, echoed by
+ * receivers, so every screen can show the whole group even though live
+ * data only ever flows sender → its own view. */
+let roster: string[] = [];
 
 export function setPublisher(f: ((json: string) => void) | null) {
   publisher = f;
@@ -46,17 +50,30 @@ export function setPublisher(f: ((json: string) => void) | null) {
 export function setKnownNames(names: string[]) {
   known = new Set([...names, SENDER_KEY]);
 }
+/** Sender: the full device list to publish. Returns true when it changed. */
+export function setSharedRoster(names: string[]): boolean {
+  const changed = names.length !== roster.length || names.some((n, i) => n !== roster[i]);
+  roster = names;
+  return changed;
+}
+/** The roster last received from the sender (all session devices). */
+export function sessionRoster(): string[] {
+  return roster;
+}
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
 /** The layout as the compact JSON document devices exchange. */
 export function sharedJson(): string {
+  // Entries this device keeps for the session: the ones it knows directly
+  // plus the roster (a receiver echoes positions of the sender's devices).
+  const keep = (k: string) => !known || known.has(k) || roster.includes(k);
   const pos: Saved["pos"] = {};
-  for (const [k, p] of Object.entries(room.pos)) if (!known || known.has(k)) pos[k] = { x: r3(p.x), y: r3(p.y) };
+  for (const [k, p] of Object.entries(room.pos)) if (keep(k)) pos[k] = { x: r3(p.x), y: r3(p.y) };
   const choice: Saved["choice"] = {};
-  for (const [k, c] of Object.entries(room.choice)) if (!known || known.has(k)) choice[k] = c;
+  for (const [k, c] of Object.entries(room.choice)) if (keep(k)) choice[k] = c;
   const listener = room.listener ? { x: r3(room.listener.x), y: r3(room.listener.y) } : null;
-  return JSON.stringify({ spatial: room.spatial, pos, listener, choice });
+  return JSON.stringify({ spatial: room.spatial, pos, listener, choice, devices: roster });
 }
 
 /** Adopt the session's shared layout (from the sender). */
@@ -65,6 +82,7 @@ export function applyShared(json: string) {
     const s = JSON.parse(json);
     room.spatial = !!s.spatial;
     room.listener = s.listener ?? null;
+    if (Array.isArray(s.devices)) roster = s.devices.filter((x: unknown): x is string => typeof x === "string");
     // Positions and channel choices of this session's devices come from the
     // shared copy (a device it no longer places goes back to automatic);
     // remembered entries for devices not in the session are kept.

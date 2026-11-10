@@ -13,6 +13,9 @@
 
   interface Props {
     devices: DeviceView[];
+    /** Session devices this screen has no live data for (e.g. the sender's
+     * own outputs, seen from a receiver): drawn as read-only cards. */
+    ghosts?: string[];
     selected: string | null;
     stale: boolean;
     senderName: string;
@@ -29,8 +32,14 @@
     /** Channel each device would get from its position (by device name). */
     onchannels?: (byName: Record<string, number>) => void;
   }
-  let { devices, selected, stale, senderName, remoteSender = false, showSender = true, liveBars = false, senderKey = null, emptyTitle, emptyHelp, onselect, onchannels }: Props = $props();
+  let { devices, ghosts = [], selected, stale, senderName, remoteSender = false, showSender = true, liveBars = false, senderKey = null, emptyTitle, emptyHelp, onselect, onchannels }: Props = $props();
   let selIndex = $derived(devices.findIndex((d) => d.key === selected));
+
+  /** Every card on stage: live devices first, then read-only ghosts. */
+  let cards = $derived.by(() => [
+    ...devices.map((d) => ({ name: d.name, key: d.key, ghost: false as const })),
+    ...ghosts.map((n) => ({ name: n, key: `ghost:${n}`, ghost: true as const })),
+  ]);
 
   let w = $state(800);
   let h = $state(480);
@@ -62,7 +71,7 @@
   const GAP = 10;
   let cardH = $derived(liveBars ? 78 : 60);
   let fit = $derived.by(() => {
-    const n = Math.max(1, devices.length);
+    const n = Math.max(1, cards.length);
     const usableH = Math.max(80, h - 40);
     let scale = 1;
     for (;;) {
@@ -75,11 +84,11 @@
   });
   let scale = $derived(fit.scale);
   let defaults = $derived.by(() => {
-    const n = devices.length;
+    const n = cards.length;
     const { perCol, cols } = fit;
     const colW = CARD_W * scale;
     const x0 = Math.max(Math.min(rxDefault, w - cols * colW - 10), Math.min(sender.x + 80, w - colW - 10));
-    return devices.map((_, i) => {
+    return cards.map((_, i) => {
       const col = Math.floor(i / perCol);
       const row = i % perCol;
       const inCol = Math.min(perCol, n - col * perCol);
@@ -93,9 +102,9 @@
     const cw = CARD_W * scale, ch = cardH * scale;
     const r = NODE * scale;
     const maxX = Math.max(30, w - cw + r - 6);
-    const pts = devices.map((d, i) => {
-      const p = at(d.name, defaults[i].x, defaults[i].y);
-      return { x: Math.min(Math.max(p.x, 30), maxX), y: Math.min(Math.max(p.y, ch / 2 + 4), h - ch / 2 - 4), fixed: drag?.name === d.name };
+    const pts = cards.map((c, i) => {
+      const p = at(c.name, defaults[i].x, defaults[i].y);
+      return { x: Math.min(Math.max(p.x, 30), maxX), y: Math.min(Math.max(p.y, ch / 2 + 4), h - ch / 2 - 4), fixed: drag?.name === c.name };
     });
     // Separate overlapping cards: push each overlapping pair apart along the
     // axis that needs the smaller move (vertical preferred). The card being
@@ -228,11 +237,14 @@
       <text x={listener.x - 14} y="28" text-anchor="end" class="side">L</text>
       <text x={listener.x + 14} y="28" class="side">R</text>
     {/if}
-    {#each devices as d, i (d.key)}
-      {@const lv = devLevel(d)}
+    {#each cards as c, i (c.key)}
       {@const p = nodes[i]}
       <path d={linkPath(p.x, p.y)} class="link base" />
-      <path d={linkPath(p.x, p.y)} class="link {stale ? 'stale' : lv}" class:flow={!stale && lv === "normal"} class:sel={selected === d.key} />
+      {#if !c.ghost}
+        {@const d = devices[i]}
+        {@const lv = devLevel(d)}
+        <path d={linkPath(p.x, p.y)} class="link {stale ? 'stale' : lv}" class:flow={!stale && lv === "normal"} class:sel={selected === d.key} />
+      {/if}
     {/each}
   </svg>
 
@@ -284,7 +296,7 @@
     </svelte:element>
   {/if}
 
-  {#if devices.length === 0}
+  {#if devices.length === 0 && ghosts.length === 0}
     <div class="empty hatch" style:left="{rxDefault - NODE}px">
       <p class="empty-title">{emptyTitle}</p>
       <p class="empty-help">{emptyHelp}</p>
@@ -327,6 +339,28 @@
           <Readout value={err.value} unit={err.unit} level={stale ? "normal" : lv} size="md" />
         </span>
       </button>
+    {/each}
+    <!-- Read-only session devices (e.g. the sender's own outputs, seen from
+         a receiver): no live data here, but they take a position and a
+         link, and dragging one moves it on every screen. -->
+    {#each ghosts as g, gi (g)}
+      {@const i = devices.length + gi}
+      {@const p = nodes[i]}
+      <div
+        class="rx distant"
+        class:dragging={drag?.name === g}
+        style:left="{p.x - NODE * scale}px"
+        style:top="{p.y}px"
+        style:--s={scale}
+        role="note"
+        aria-label={g}
+      >
+        <span class="node num">{String(i + 1).padStart(2, "0")}</span>
+        <span class="info">
+          <span class="name mono">{g}</span>
+          <span class="meta"><span class="chip">{t("stage.viewOnly")}</span></span>
+        </span>
+      </div>
     {/each}
   </div>
 
@@ -507,6 +541,10 @@
   }
   .rx.critical .state { color: var(--critical-text); }
   .err { padding-left: var(--ef-space-2); }
+  /* Read-only cards: no live data behind them, quieter node. */
+  .rx.distant { cursor: grab; }
+  .rx.distant .node { box-shadow: 0 0 0 2px var(--line-strong); color: var(--text-muted); }
+  .rx.distant .name { color: var(--text); }
   /* Labels sit on paper islands: a link passing behind a card (to a device
      in a further column) never runs through its text. */
   .name, .meta, .err { background: var(--surface-base); }

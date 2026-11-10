@@ -1,6 +1,6 @@
 // Live session store: polls the backend, remembers per-device offset and volume.
 import { liveApi, inApp, NotInTauriError, type LiveDevice, type LivePeer, type LiveStatus } from "./api";
-import { applyShared, setKnownNames, setPublisher, sharedJson } from "./room.svelte";
+import { applyShared, setKnownNames, setSharedRoster, setPublisher, sharedJson } from "./room.svelte";
 
 export const live = $state({
   /** iOS cannot capture other apps' audio: receive only. */
@@ -160,7 +160,16 @@ function syncLayout(s: LiveStatus) {
     layoutApplied = 0;
     return;
   }
-  setKnownNames(allDevices(s).map((d) => d.name));
+  const names = allDevices(s).map((d) => d.name);
+  setKnownNames(names);
+  if (s.role === "sender") {
+    // Publish the roster with the layout; a device joining or leaving
+    // (e.g. the sender adding a Bluetooth speaker) republishes so
+    // receivers learn the new group.
+    if (setSharedRoster(names) && layoutApplied > 0) {
+      debounce("layout", () => liveApi.setLayout(sharedJson()).catch(fail));
+    }
+  }
   if (s.layoutVersion > layoutApplied && s.layout) {
     layoutApplied = s.layoutVersion;
     applyShared(s.layout);

@@ -28,6 +28,7 @@ const en = {
   "relay.seconds": "Simulated",
 
   "stage.sender": "Sender",
+  "stage.viewOnly": "view only",
   "stage.empty": "No session yet",
   "stage.emptyHelp": "Run the simulation to place three rooms on a shared clock and measure how far apart they play.",
 
@@ -221,6 +222,7 @@ const zh: Record<Key, string> = {
   "relay.seconds": "模拟时长",
 
   "stage.sender": "发送端",
+  "stage.viewOnly": "仅显示",
   "stage.empty": "尚无会话",
   "stage.emptyHelp": "运行模拟，把三个房间放到同一时钟上，并测量它们的播放偏差。",
 

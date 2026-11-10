@@ -16,7 +16,7 @@
   import { fromSim, fromLive, type DeviceView } from "../lib/view";
   import { liveApi, isWireless } from "../lib/api";
   import { startSpectra, stopSpectra } from "../lib/spectra";
-  import { room, setSpatial, setChoice, resetLayout, effectiveChannel, type ChannelChoice } from "../lib/room.svelte";
+  import { room, setSpatial, setChoice, resetLayout, effectiveChannel, sessionRoster, type ChannelChoice } from "../lib/room.svelte";
 
   let isLive = $derived(session.mode === "live");
   $effect(() => {
@@ -60,6 +60,14 @@
   });
   /** Diagnostics rows: the sender's own speakers first, then receivers. */
   let diagViews = $derived(localView ? [localView, ...views] : views);
+  /** Session devices this screen has no live data for (from the shared
+   * roster): the sender's outputs and the other receivers, drawn read-only
+   * on a receiver's stage. */
+  let ghostNames = $derived.by(() => {
+    if (!isLive || !status || status.role !== "receiver") return [] as string[];
+    const mine = new Set(status.devices.map((d) => d.name));
+    return sessionRoster().filter((n) => !mine.has(n));
+  });
 
   // ── Room: channel per device from its position, applied by the sender ──
   let posChannel = $state<Record<string, number>>({});
@@ -205,6 +213,7 @@
     </div>
     <Topology
       devices={views}
+      ghosts={ghostNames}
       selected={selectedKey}
       {stale}
       {senderName}
