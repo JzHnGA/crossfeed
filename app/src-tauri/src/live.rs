@@ -297,7 +297,11 @@ pub fn devices() -> Result<Vec<Peer>, String> {
 
 enum Session {
     Idle,
-    Sender { handle: SenderHandle, capture: Box<dyn Capture>, local_offset_ms: f64 },
+    /// `extras` are this computer's further outputs (e.g. a Bluetooth
+    /// speaker), each run as a receiver of its own — on a receiving
+    /// computer they pair with the remote sender; on the sending computer
+    /// they loop back to its own session over localhost.
+    Sender { handle: SenderHandle, capture: Box<dyn Capture>, local_offset_ms: f64, extras: Vec<Extra> },
     Receiver { handle: ReceiverHandle, sender_name: String, sender_addr: SocketAddr, code: String, extras: Vec<Extra> },
 }
 
@@ -567,6 +571,35 @@ impl Actor {
             Cmd::AddOutput(output, reply) => {
                 let id = format!("out:{}", self.next_extra);
                 let r = match &mut self.session {
+                    Session::Sender { handle, extras, .. } => {
+                        if handle.local_output_name().as_deref() == Some(output.as_str()) || extras.iter().any(|e| e.output == output) {
+                            Err(format!("already playing on {output}"))
+                        } else {
+                            // A further output of the sending computer runs
+                            // as a receiver of its own, looped back to this
+                            // session over localhost: the sender schedules,
+                            // displays and calibrates it like any other
+                            // device, in sync with its own speakers.
+                            let addr = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, handle.port));
+                            start_receiver(ReceiverOptions {
+                                name: extra_name(&output),
+                                sender: addr,
+                                output: Some(output.clone()),
+                                strict_output: true,
+                                route: Route::Stereo,
+                                user_offset_ns: 0,
+                                advertise: false,
+                                gain: 1.0,
+                                test_outage: None,
+                                recovery: true,
+                                code: handle.code.clone(),
+                                volume: 1.0,
+                                record_clock: None,
+                            })
+                            .map(|h| extras.push(Extra { id, output, handle: h }))
+                            .map_err(|e| e.to_string())
+                        }
+                    }
                     Session::Receiver { handle, sender_addr, code, extras, .. } => {
                         if output == handle.output_name() || extras.iter().any(|e| e.output == output) {
                             Err(format!("already playing on {output}"))
@@ -590,7 +623,7 @@ impl Actor {
                             .map_err(|e| e.to_string())
                         }
                     }
-                    _ => Err("join a sender first".into()),
+                    _ => Err("start a session first".into()),
                 };
                 if r.is_ok() {
                     self.next_extra += 1;
@@ -599,6 +632,16 @@ impl Actor {
             }
             Cmd::RemoveOutput(id, reply) => {
                 let r = match &mut self.session {
+                    // Sender-side extras reach the sender as loopback peers;
+                    // find them by their socket address.
+                    Session::Sender { extras, .. } => match extras.iter().position(|e| e.handle.local_addr() == id) {
+                        // Dropping the handle stops it and leaves the sender.
+                        Some(i) => {
+                            extras.remove(i);
+                            Ok(())
+                        }
+                        None => Err(format!("unknown device {id}")),
+                    },
                     Session::Receiver { extras, .. } => match extras.iter().position(|e| e.id == id) {
                         // Dropping the handle stops it and leaves the sender.
                         Some(i) => {
@@ -607,7 +650,7 @@ impl Actor {
                         }
                         None => Err(format!("unknown device {id}")),
                     },
-                    _ => Err("not receiving".into()),
+                    Session::Idle => Err("no live session".into()),
                 };
                 let _ = reply.send(r);
             }
@@ -638,7 +681,7 @@ impl Actor {
             },
             rx,
         )?;
-        self.session = Session::Sender { handle, capture, local_offset_ms: r.local_offset_ms };
+        self.session = Session::Sender { handle, capture, local_offset_ms: r.local_offset_ms, extras: Vec::new() };
         Ok(())
     }
 
@@ -684,7 +727,10 @@ impl Actor {
                 });
                 let mut v = Vec::new();
                 for p in handle.peers() {
-                    let mut d = LiveDevice { id: p.addr.to_string(), name: p.name.clone(), kind: "remote", state: "waitingClock", volume: 1.0, ..Default::default() };
+                    // A loopback peer is this computer's own extra output
+                    // (see Cmd::AddOutput), not a remote receiver.
+                    let kind: &'static str = if p.addr.ip().is_loopback() { "extra" } else { "remote" };
+                    let mut d = LiveDevice { id: p.addr.to_string(), name: p.name.clone(), kind, state: "waitingClock", volume: 1.0, ..Default::default() };
                     if let Some(r) = p.report {
                         d.state = report_state(r.state);
                         d.sync_error_us = r.sync_error_us as f64;
@@ -756,7 +802,12 @@ impl Actor {
             return;
         }
         match &self.session {
-            Session::Sender { handle, .. } => handle.maintain(),
+            Session::Sender { handle, extras, .. } => {
+                handle.maintain();
+                for e in extras {
+                    e.handle.maintain();
+                }
+            }
             Session::Receiver { handle, extras, .. } => {
                 handle.maintain();
                 for e in extras {

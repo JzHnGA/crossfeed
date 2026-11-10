@@ -179,7 +179,17 @@ again when that device leaves; without this a slow device could only buffer.
 Outputs follow the system default and are rebuilt when headphones connect or
 disconnect; a specific output can be chosen per device. Bluetooth drivers
 often under-report latency — trim such devices earlier (the app offers
-−150 ms as a starting point); mic calibration (milestone 5) will measure it. **Simulation** mode keeps the
+−150 ms as a starting point); mic calibration (milestone 5) will measure it.
+
+**Extra outputs.** Either role can drive further outputs of its own
+computer — a Bluetooth speaker alongside the built-in output, say — each
+playing in sync as a device of its own, with volume, channel routing,
+manual trim and calibration like any other; add them under *Also play on*
+in the live rail. On the sending computer each extra output runs as a
+receiver of its own, looped back to the sender's session over localhost,
+so the sender schedules and calibrates it exactly like a remote device.
+
+**Simulation** mode keeps the
 ground-truth spectrogram view.
 
 ## iOS receiver

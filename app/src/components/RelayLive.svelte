@@ -20,7 +20,7 @@
       .sort((a, b) => Number(isWireless(b.transport)) - Number(isWireless(a.transport))),
   );
   $effect(() => {
-    if (role === "receiver") loadOutputs();
+    if (role === "receiver" || role === "sender") loadOutputs();
   });
   let senders = $derived(live.peers.filter((p) => p.role === "sender"));
   let codeOk = $derived(/^\d{6}$/.test(live.code.replace(/[\s-]/g, "")));
@@ -73,6 +73,38 @@
       <p class="help">{t("delay.autoHelp")}</p>
     {/if}
   </div>
+  <!-- This computer's further outputs (e.g. a Bluetooth speaker), in sync
+       like any other device; the sending computer can drive them too. -->
+  {#if extras.length || choosable.length}
+    <div class="field">
+      <span class="label">{t("multi.label")}</span>
+      {#if extras.length}
+        <ul class="extras">
+          {#each extras as x (x.id)}
+            <li>
+              <span class="dot" class:off={!!x.outputError} aria-hidden="true"></span>
+              <span class="x-name">
+                <span class="pname">{x.name}</span>
+                <span class="pmeta">{x.outputError ? t("multi.offline") : t(`state.${x.state}` as const)}</span>
+              </span>
+              <button class="link" onclick={() => removeOutput(x.id)}>{t("multi.remove")}</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <select class="text" onfocus={loadOutputs} disabled={live.busy || (live.outputs.length > 0 && choosable.length === 0)}
+        onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ""; if (v) addOutput(v); }}>
+        <option value="" selected>{t("multi.pick")}</option>
+        {#each choosable as o (o.name)}
+          <option value={o.name}>{o.name}{isWireless(o.transport) ? ` · ${o.transport === "airplay" ? t("out.airplay") : t("out.bluetooth")}` : ""}</option>
+        {/each}
+      </select>
+      {#if live.outputs.length > 0 && choosable.length === 0}
+        <p class="hint" role="status">{t("multi.none")}</p>
+      {/if}
+      <p class="help">{t("multi.help")}</p>
+    </div>
+  {/if}
 {:else if role === "receiver" && live.status}
   <dl class="kv">
     <dt>{t("live.receivingFrom")}</dt><dd>{live.status.senderName}</dd>

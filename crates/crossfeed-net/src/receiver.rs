@@ -396,6 +396,13 @@ impl ReceiverHandle {
         !self.sender_gone.load(Ordering::Relaxed)
     }
 
+    /// This session's local socket address, as the sender sees it. A
+    /// sender-side extra output is a receiver session aimed at the local
+    /// sender; matching this against a peer's address finds it there.
+    pub fn local_addr(&self) -> String {
+        self.socket.local_addr().map(|a| a.to_string()).unwrap_or_default()
+    }
+
     pub fn loss_stats(&self) -> LossStats {
         self.loss.lock().unwrap().stats()
     }
