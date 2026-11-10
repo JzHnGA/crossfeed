@@ -18,8 +18,41 @@ pub struct MicCapture {
 
 /// Record `duration` of the default microphone, down-mixed to mono.
 pub fn capture(duration: Duration) -> Result<MicCapture, Error> {
+    capture_from(None, duration)
+}
+
+/// This machine's input devices (microphones), default first.
+pub fn list_inputs() -> Result<Vec<String>, Error> {
     let host = cpal::default_host();
-    let device = host.default_input_device().ok_or("no microphone / input device found")?;
+    let default = host.default_input_device().and_then(|d| d.description().ok()).map(|d| d.name().to_string());
+    let mut names: Vec<String> = host
+        .input_devices()?
+        .filter_map(|d| d.description().ok().map(|x| x.name().to_string()))
+        .filter(|n| !crate::system::is_virtual_output(n))
+        .collect();
+    names.dedup();
+    if let Some(d) = default {
+        if let Some(i) = names.iter().position(|n| *n == d) {
+            let n = names.remove(i);
+            names.insert(0, n);
+        }
+    }
+    Ok(names)
+}
+
+/// Record `duration` from the input device whose name contains `name`
+/// (case-insensitive), or the default microphone for `None`.
+pub fn capture_from(name: Option<&str>, duration: Duration) -> Result<MicCapture, Error> {
+    let host = cpal::default_host();
+    let device = match name {
+        None => host.default_input_device().ok_or("no microphone / input device found")?,
+        Some(want) => {
+            let want = want.to_lowercase();
+            host.input_devices()?
+                .find(|d| d.description().map(|x| x.name().to_lowercase().contains(&want)).unwrap_or(false))
+                .ok_or_else(|| format!("microphone \"{want}\" not found"))?
+        }
+    };
     let config = device.default_input_config()?.config();
     let rate = config.sample_rate;
     let ch = config.channels.max(1) as usize;

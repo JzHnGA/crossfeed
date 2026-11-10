@@ -99,13 +99,17 @@
         {/each}
       </ul>
     {/if}
-    <select class="text" onfocus={loadOutputs} disabled={live.busy}
+    <select class="text" onfocus={loadOutputs} disabled={live.busy || (live.outputs.length > 0 && choosable.length === 0)}
       onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ""; if (v) addOutput(v); }}>
-      <option value="" selected>{choosable.length || !live.outputs.length ? t("multi.pick") : t("multi.none")}</option>
+      <option value="" selected>{t("multi.pick")}</option>
       {#each choosable as o (o.name)}
         <option value={o.name}>{o.name}{isWireless(o.transport) ? ` · ${o.transport === "airplay" ? t("out.airplay") : t("out.bluetooth")}` : ""}</option>
       {/each}
     </select>
+    {#if live.outputs.length > 0 && choosable.length === 0}
+      <!-- Shown in full here: a <select> option cannot wrap and was cut off. -->
+      <p class="hint" role="status">{t("multi.none")}</p>
+    {/if}
     <p class="help">{t("multi.help")}</p>
   </div>
 {:else}
@@ -266,6 +270,7 @@
   .extras .dot.off { background: var(--warn); }
   .x-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .x-name .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hint { margin: 0; font-size: var(--ef-fs-caption); color: var(--text); line-height: 1.5; white-space: normal; overflow-wrap: anywhere; border-left: var(--ef-accent-bar) solid var(--warn); padding-left: var(--ef-space-2); }
 
   .primary { margin-top: auto; width: 100%; }
   @media (max-width: 760px) { .primary { position: sticky; bottom: var(--ef-space-3); } }

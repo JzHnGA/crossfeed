@@ -7,7 +7,7 @@
   import type { DeviceView } from "../lib/view";
   import { level, formatUs, SYNC_TOLERANCE_US, type Level } from "../lib/levels";
   import { t } from "../lib/i18n.svelte";
-  import { room, setPos, setListener, channelFromPosition, effectiveChannel, channelShort } from "../lib/room.svelte";
+  import { room, setPos, setListener, channelFromPosition, effectiveChannel, channelShort, SENDER_KEY } from "../lib/room.svelte";
   import Readout from "./Readout.svelte";
   import SpectrumBars from "./SpectrumBars.svelte";
 
@@ -39,7 +39,6 @@
   // Default (tree) placement.
   let dsx = $derived(Math.max(56, w * 0.14));
   let rxDefault = $derived(Math.min(w * 0.52, w - 260));
-  let ryDefault = (i: number, n: number) => (h * (i + 1)) / (n + 1);
 
   // Live drag positions (pixels) override the saved fractions while dragging.
   let drag = $state<{ name: string; x: number; y: number } | null>(null);
@@ -50,16 +49,81 @@
     return p ? { x: p.x * w, y: p.y * h } : { x: fx, y: fy };
   }
   const LISTENER = "\u0000listener";
-  let sender = $derived(at("sender:" + senderName, dsx, h / 2));
+  let sender = $derived(at(SENDER_KEY, dsx, h / 2));
   let listener = $derived(
     drag?.name === LISTENER ? { x: drag.x, y: drag.y } : room.listener ? { x: room.listener.x * w, y: room.listener.y * h } : { x: w * 0.36, y: h * 0.84 },
   );
-  let nodes = $derived(
-    devices.map((d, i) => {
-      const p = at(d.name, rxDefault, ryDefault(i, devices.length));
-      return { x: Math.min(p.x, w - 270), y: Math.min(Math.max(p.y, 30), h - 30) };
-    }),
-  );
+  // ── Automatic layout: cards never overlap ──
+  // A receiver card is the node plus its labels to the right. Default
+  // placement stacks them in one column; when they no longer fit, they shrink
+  // (down to 60 %) and wrap into further columns. Saved (dragged) positions
+  // are kept but nudged apart from any card they would cover.
+  const CARD_W = 270;
+  const GAP = 10;
+  let cardH = $derived(liveBars ? 78 : 60);
+  let fit = $derived.by(() => {
+    const n = Math.max(1, devices.length);
+    const usableH = Math.max(80, h - 40);
+    let scale = 1;
+    for (;;) {
+      const perCol = Math.max(1, Math.floor(usableH / ((cardH + GAP) * scale)));
+      const cols = Math.ceil(n / perCol);
+      const room = w - Math.max(sender.x + 70, 0) - 10;
+      if (cols * CARD_W * scale <= room || scale <= 0.6) return { scale, perCol, cols };
+      scale = Math.round((scale - 0.05) * 100) / 100;
+    }
+  });
+  let scale = $derived(fit.scale);
+  let defaults = $derived.by(() => {
+    const n = devices.length;
+    const { perCol, cols } = fit;
+    const colW = CARD_W * scale;
+    const x0 = Math.max(Math.min(rxDefault, w - cols * colW - 10), Math.min(sender.x + 80, w - colW - 10));
+    return devices.map((_, i) => {
+      const col = Math.floor(i / perCol);
+      const row = i % perCol;
+      const inCol = Math.min(perCol, n - col * perCol);
+      // Further columns sit half a row lower, so their links run through
+      // the gaps between the cards of the columns before them.
+      const half = col % 2 ? h / (inCol + 1) / 2 : 0;
+      return { x: x0 + col * colW, y: (h * (row + 1)) / (inCol + 1) + half };
+    });
+  });
+  let nodes = $derived.by(() => {
+    const cw = CARD_W * scale, ch = cardH * scale;
+    const r = NODE * scale;
+    const maxX = Math.max(30, w - cw + r - 6);
+    const pts = devices.map((d, i) => {
+      const p = at(d.name, defaults[i].x, defaults[i].y);
+      return { x: Math.min(Math.max(p.x, 30), maxX), y: Math.min(Math.max(p.y, ch / 2 + 4), h - ch / 2 - 4), fixed: drag?.name === d.name };
+    });
+    // Separate overlapping cards: push each overlapping pair apart along the
+    // axis that needs the smaller move (vertical preferred). The card being
+    // dragged stays under the pointer.
+    for (let it = 0; it < 24; it++) {
+      let moved = false;
+      for (let a = 0; a < pts.length; a++) {
+        for (let b = a + 1; b < pts.length; b++) {
+          const A = pts[a], B = pts[b];
+          const ox = cw + GAP * scale - Math.abs(A.x - B.x);
+          const oy = ch + GAP * scale - Math.abs(A.y - B.y);
+          if (ox <= 0 || oy <= 0) continue;
+          moved = true;
+          const vertical = oy <= ox * 1.5;
+          const amt = (vertical ? oy : ox) / (A.fixed || B.fixed ? 1 : 2);
+          const sgn = vertical ? (A.y <= B.y ? -1 : 1) : (A.x <= B.x ? -1 : 1);
+          if (!A.fixed) vertical ? (A.y += sgn * amt) : (A.x += sgn * amt);
+          if (!B.fixed) vertical ? (B.y -= sgn * amt) : (B.x -= sgn * amt);
+        }
+      }
+      for (const p of pts) {
+        p.x = Math.min(Math.max(p.x, 30), maxX);
+        p.y = Math.min(Math.max(p.y, ch / 2 + 4), h - ch / 2 - 4);
+      }
+      if (!moved) break;
+    }
+    return pts.map(({ x, y }) => ({ x, y }));
+  });
 
   let fromPos = $derived.by(() => {
     const m: Record<string, number> = {};
@@ -79,17 +143,26 @@
     return level(d.maxErrorUs, SYNC_TOLERANCE_US);
   }
 
-  /** Right-angle run from the sender to a node, whichever side it is on. */
+  /**
+   * Right-angle run from the sender to a node, whichever side it is on. A
+   * node's labels sit to its right, so a run must never arrive from the
+   * right: when the sender is right of the node, the run drops onto the node
+   * from above or below instead of crossing its name and readout.
+   */
   function linkPath(x: number, y: number) {
     const { x: sx, y: sy } = sender;
+    const r = NODE * scale;
     if (Math.abs(x - sx) < 70) {
       const s = y > sy ? 1 : -1;
       const my = (sy + y) / 2;
-      return `M${sx} ${sy + s * 32} V${my} H${x} V${y - s * NODE}`;
+      return `M${sx} ${sy + s * 32} V${my} H${x} V${y - s * r}`;
     }
-    const s = x > sx ? 1 : -1;
+    if (x < sx) {
+      const s = y >= sy ? 1 : -1;
+      return `M${sx - 32} ${sy} H${x} V${y - s * r}`;
+    }
     const mx = (sx + x) / 2;
-    return `M${sx + s * 32} ${sy} H${mx} V${y} H${x - s * NODE}`;
+    return `M${sx + 32} ${sy} H${mx} V${y} H${x - r}`;
   }
 
   function stateText(d: DeviceView): string {
@@ -191,10 +264,10 @@
       class="sender"
       class:pick={!!senderKey}
       class:sel={!!senderKey && selected === senderKey}
-      class:dragging={drag?.name === "sender:" + senderName}
+      class:dragging={drag?.name === SENDER_KEY}
       style:left="{sender.x}px"
       style:top="{sender.y}px"
-      onpointerdown={(e: PointerEvent) => down(e, "sender:" + senderName, sender, () => senderKey && onselect(senderKey))}
+      onpointerdown={(e: PointerEvent) => down(e, SENDER_KEY, sender, () => senderKey && onselect(senderKey))}
       onclick={(e: MouseEvent) => keyClick(e, () => senderKey && onselect(senderKey))}
       aria-pressed={senderKey ? selected === senderKey : undefined}
       aria-label={senderKey ? `${t("stage.sender")} ${senderName}` : undefined}
@@ -229,12 +302,13 @@
         class:sel={selected === d.key}
         class:stale
         class:dragging={drag?.name === d.name}
-        style:left="{p.x - NODE}px"
+        style:left="{p.x - NODE * scale}px"
         style:top="{p.y}px"
+        style:--s={scale}
         role="radio"
         aria-checked={selected === d.key}
         tabindex={selected === d.key || (selIndex < 0 && i === 0) ? 0 : -1}
-        onpointerdown={(e) => down(e, d.name, p, () => onselect(d.key), RX_RIGHT)}
+        onpointerdown={(e) => down(e, d.name, p, () => onselect(d.key), RX_RIGHT * scale)}
         onclick={(e) => keyClick(e, () => onselect(d.key))}
         onkeydown={(e) => onKey(e, i)}
       >
@@ -371,9 +445,12 @@
 
   .receivers { position: absolute; inset: 0; pointer-events: none; }
   .rx {
+    --s: 1;
     pointer-events: auto;
     position: absolute;
-    transform: translateY(-50%);
+    /* Crowded stages shrink every card (see `fit`); the node stays on its point. */
+    transform: translateY(-50%) scale(var(--s));
+    transform-origin: left center;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
@@ -388,7 +465,7 @@
     transition: background var(--ef-dur-micro) var(--ef-ease), transform var(--ef-dur-micro) var(--ef-ease);
   }
   .rx:hover { background: var(--texture); }
-  .rx:active { transform: translateY(-50%) scale(var(--ef-scale-press)); }
+  .rx:active { transform: translateY(-50%) scale(calc(var(--s) * var(--ef-scale-press))); }
   .node {
     display: grid;
     place-items: center;
@@ -430,6 +507,10 @@
   }
   .rx.critical .state { color: var(--critical-text); }
   .err { padding-left: var(--ef-space-2); }
+  /* Labels sit on paper islands: a link passing behind a card (to a device
+     in a further column) never runs through its text. */
+  .name, .meta, .err { background: var(--surface-base); }
+  .name, .meta { align-self: flex-start; max-width: 100%; padding: 0 4px; margin-left: -4px; }
 
   .empty {
     position: absolute;

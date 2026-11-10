@@ -15,6 +15,7 @@
 //! setvolume volume f32 | muted u8                           sender → receiver: output level
 //! setchannel channel u8 (see [`Channel`])                   sender → receiver: which channel to play
 //! sysboost  on u8                                           sender → receiver: OS volume to 100 % (1) / restore (0), for calibration
+//! layout    version u32 | len u16 | JSON (≤ 1200 B)          both ways: shared room layout (sender's copy wins)
 //! pairreq   nonce u64 | name_len u8 | name | spake (33 B)   receiver → sender, plaintext
 //! pairrsp   nonce u64 | spake (33 B) | confirm (32 B)       sender → receiver, plaintext
 //! pairrej   nonce u64 | reason u8                           sender → receiver, plaintext
@@ -72,6 +73,9 @@ const KIND_SET_VOLUME: u8 = 14;
 const KIND_SET_CHANNEL: u8 = 15;
 /// New kind, same protocol version: older receivers ignore it as unknown.
 const KIND_SYS_BOOST: u8 = 16;
+const KIND_LAYOUT: u8 = 17;
+/// Largest layout document that still fits a sealed datagram.
+pub const MAX_LAYOUT_BYTES: usize = 1200;
 
 /// Which part of the stereo stream a device plays (on all its speakers).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -191,6 +195,11 @@ pub enum Message {
     /// Calibration: raise the receiver's OS output volume to 100 % (`on`),
     /// or put it back as it was (`!on`).
     SysBoost { session: u32, on: bool },
+    /// The room layout (positions, listener, channel choices) as an opaque
+    /// JSON document the apps understand. Sender → receiver: the current
+    /// shared copy, `version` increasing with every change. Receiver →
+    /// sender: an edit made on that device (`version` ignored).
+    Layout { session: u32, version: u32, json: String },
     PairRequest { nonce: u64, name: String, spake: Vec<u8> },
     PairResponse { nonce: u64, spake: Vec<u8>, confirm: [u8; 32] },
     PairReject { nonce: u64, reason: u8 },
@@ -332,6 +341,16 @@ impl Message {
             Message::SysBoost { session, on } => {
                 put_common(out, KIND_SYS_BOOST, *session);
                 out.push(*on as u8);
+            }
+            Message::Layout { session, version, json } => {
+                put_common(out, KIND_LAYOUT, *session);
+                out.extend_from_slice(&version.to_le_bytes());
+                let mut end = json.len().min(MAX_LAYOUT_BYTES);
+                while !json.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.extend_from_slice(&(end as u16).to_le_bytes());
+                out.extend_from_slice(&json.as_bytes()[..end]);
             }
             Message::SetVolume { session, volume, muted } => {
                 put_common(out, KIND_SET_VOLUME, *session);
@@ -513,6 +532,15 @@ impl Message {
                 let on = *buf.get(8).ok_or(DecodeError::TooShort)?;
                 Ok(Message::SysBoost { session, on: on != 0 })
             }
+            KIND_LAYOUT => {
+                if buf.len() < COMMON_LEN + 6 {
+                    return Err(DecodeError::TooShort);
+                }
+                let version = u32_at(buf, 8);
+                let len = u16::from_le_bytes([buf[12], buf[13]]) as usize;
+                let body = buf.get(14..14 + len).ok_or(DecodeError::TooShort)?;
+                Ok(Message::Layout { session, version, json: String::from_utf8_lossy(body).into_owned() })
+            }
             KIND_SET_VOLUME => {
                 if buf.len() < COMMON_LEN + 5 {
                     return Err(DecodeError::TooShort);
@@ -649,6 +677,7 @@ mod tests {
             Message::SetChannel { session: 7, channel: Channel::Left },
             Message::SysBoost { session: 7, on: true },
             Message::SysBoost { session: 7, on: false },
+            Message::Layout { session: 7, version: 42, json: r#"{"pos":{"客厅":{"x":0.5,"y":0.25}}}"#.into() },
             Message::PairRequest { nonce: u64::MAX - 3, name: "客厅 pc".into(), spake: vec![9; 33] },
             Message::PairResponse { nonce: 5, spake: vec![1; 33], confirm: [7; 32] },
             Message::PairReject { nonce: 5, reason: REJECT_RATE_LIMIT },

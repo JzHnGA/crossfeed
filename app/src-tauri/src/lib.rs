@@ -257,6 +257,11 @@ async fn live_set_output(state: Live<'_>, id: String, name: Option<String>) -> R
 }
 
 #[tauri::command]
+async fn live_set_layout(state: Live<'_>, json: String) -> Result<(), String> {
+    blocking!(state, |s| s.set_layout(json))?
+}
+
+#[tauri::command]
 async fn live_add_output(state: Live<'_>, name: String) -> Result<(), String> {
     blocking!(state, |s| s.add_output(name))?
 }
@@ -272,8 +277,16 @@ async fn live_set_auto_delay(state: Live<'_>, on: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn live_calibrate(state: Live<'_>) -> Result<Vec<live::CalibrationResult>, String> {
-    blocking!(state, |s| s.calibrate())?
+async fn live_calibrate(state: Live<'_>, mic: Option<String>) -> Result<Vec<live::CalibrationResult>, String> {
+    blocking!(state, |s| s.calibrate(mic))?
+}
+
+/// Microphones on this machine, default first (calibration input choice).
+#[tauri::command]
+async fn live_inputs() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| crossfeed_audio::mic::list_inputs().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -305,8 +318,10 @@ pub fn run() {
             live_set_output,
             live_add_output,
             live_remove_output,
+            live_set_layout,
             live_set_auto_delay,
-            live_calibrate
+            live_calibrate,
+            live_inputs
         ])
         .build(tauri::generate_context!())
         .expect("error while building Crossfeed")

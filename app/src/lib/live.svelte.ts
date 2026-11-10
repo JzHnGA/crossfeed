@@ -1,5 +1,6 @@
 // Live session store: polls the backend, remembers per-device offset and volume.
 import { liveApi, inApp, NotInTauriError, type LiveDevice, type LivePeer, type LiveStatus } from "./api";
+import { applyShared, setKnownNames, setPublisher, sharedJson } from "./room.svelte";
 
 export const live = $state({
   /** iOS cannot capture other apps' audio: receive only. */
@@ -99,22 +100,52 @@ function fail(e: unknown) {
 async function poll() {
   try {
     const s = await liveApi.status();
+    overlayInFlight(s);
     live.status = s;
     if (s.role === "sender" && Date.now() - lastDelayEdit > 1500) delaySync.apply(s.baseDelayMs || s.targetDelayMs);
     const all = allDevices(s);
-    // Re-apply each device's remembered trim and volume the first time it shows up.
+    // Re-apply each device's remembered trim the first time it shows up, and
+    // bring its level to base × master (a device that joins later follows
+    // the master like the rest).
     for (const d of all) {
       if (restored.has(d.id)) continue;
       restored.add(d.id);
       const o = savedOffset(d.name);
       if (o !== null && Math.abs(o - d.offsetMs) > 0.05) liveApi.setOffset(d.id, o).catch(fail);
-      const v = savedVolume(d.name);
-      if (v && (Math.abs(v.volume - d.volume) > 0.005 || v.muted !== d.muted)) liveApi.setVolume(d.id, v.volume, v.muted).catch(fail);
+      const v = effectiveVolume(d.name);
+      if (Math.abs(v.volume - d.volume) > 0.005 || v.muted !== d.muted) apply(d.id, v.volume, v.muted);
     }
     if (!all.some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? s.local?.id ?? null;
+    syncLayout(s);
   } catch (e) {
     fail(e);
     stopPolling();
+  }
+}
+
+// ── Room layout shared by every device in the session ──
+// The sender's copy is authoritative. A newer version from it replaces ours;
+// our own edits are sent to it (debounced) and come back to everyone. A
+// sender that has no copy yet starts the session with its own layout.
+let layoutApplied = 0;
+setPublisher((json) => {
+  if ((live.status?.role ?? "idle") === "idle") return;
+  debounce("layout", () => liveApi.setLayout(json).catch(fail));
+});
+function syncLayout(s: LiveStatus) {
+  if (s.role === "idle") {
+    layoutApplied = 0;
+    return;
+  }
+  setKnownNames(allDevices(s).map((d) => d.name));
+  if (s.layoutVersion > layoutApplied && s.layout) {
+    layoutApplied = s.layoutVersion;
+    applyShared(s.layout);
+  } else if (s.role === "sender" && s.layoutVersion === 0 && layoutApplied === 0) {
+    layoutApplied = -1; // pushed once; the next poll picks up version 1
+    liveApi.setLayout(sharedJson()).catch(fail);
+  } else if (s.layoutVersion < layoutApplied) {
+    layoutApplied = 0; // a new session restarted the numbering
   }
 }
 
@@ -177,7 +208,7 @@ function maybeAutoJoin() {
       code: s.code,
       senderName: peer.name,
       offsetMs: savedOffset(me) ?? 0,
-      volume: savedVolume(me)?.volume ?? 1,
+      volume: effectiveVolume(me).volume,
     }),
   );
 }
@@ -210,7 +241,7 @@ export function join() {
   const name = peer?.name ?? addr;
   return act(() => {
     rememberSender(name, addr, live.code);
-    return liveApi.startReceiver({ addr, code: live.code, senderName: name, offsetMs: savedOffset(me) ?? 0, volume: savedVolume(me)?.volume ?? 1 });
+    return liveApi.startReceiver({ addr, code: live.code, senderName: name, offsetMs: savedOffset(me) ?? 0, volume: effectiveVolume(me).volume });
   });
 }
 
@@ -233,11 +264,45 @@ export function setOffset(id: string, name: string, ms: number) {
   debounce("o" + id, () => liveApi.setOffset(id, ms).catch(fail));
 }
 
-export function setVolume(id: string, name: string, volume: number, muted: boolean) {
-  saveVolume(name, volume, muted);
-  // Keep the master fader's base in sync: a per-device edit means "this is
-  // the level I want at master 100 %". Master-driven writes skip this.
-  if (!muted && !applyingMaster) baseVolume.set(id, master.value > 0.02 ? clamp01(volume / master.value) : 1);
+// ── Volume: master × per-device ──
+// Every device plays at  base × master  (muted if either is muted). `base`
+// is the device's own level — what it plays at with the master at 100 % —
+// and only changes when the user moves that device's own slider. The device
+// sliders show the effective level, so they follow the master; dragging one
+// sets a new base relative to the current master. Bases are remembered per
+// device name across sessions.
+export const master = $state({
+  value: clamp01(Number(localStorage.getItem(MASTER_KEY) ?? "1") || 0),
+  muted: localStorage.getItem(MASTER_KEY + ".muted") === "1",
+});
+
+function clamp01(x: number) {
+  return Math.min(1, Math.max(0, x));
+}
+
+/** A device's own level (master at 100 %), from storage; 1 if never set. */
+function baseOf(name: string): number {
+  return savedVolume(name)?.volume ?? 1;
+}
+
+/** The device's own mute (independent of the master mute). */
+function ownMuted(name: string): boolean {
+  return savedVolume(name)?.muted ?? false;
+}
+
+/** Effective level for a device right now. */
+export function effectiveVolume(name: string): { volume: number; muted: boolean } {
+  return { volume: clamp01(baseOf(name) * master.value), muted: master.muted || ownMuted(name) };
+}
+
+/**
+ * Levels just sent but not yet echoed back by the device (a remote receiver
+ * reports ~10×/s). Polls keep showing these so a slider doesn't jump back.
+ */
+const inFlight = new Map<string, { volume: number; muted: boolean; until: number }>();
+
+function apply(id: string, volume: number, muted: boolean) {
+  inFlight.set(id, { volume, muted, until: Date.now() + 2000 });
   const d = find(id);
   if (d) {
     d.volume = volume;
@@ -246,25 +311,34 @@ export function setVolume(id: string, name: string, volume: number, muted: boole
   debounce("v" + id, () => liveApi.setVolume(id, volume, muted).catch(fail));
 }
 
-// ── Master volume: one fader that scales every device together ──
-// Non-destructive: each device's level at master 100 % is remembered, so
-// dragging the master down and back up restores the previous balance.
-export const master = $state({
-  value: clamp01(Number(localStorage.getItem(MASTER_KEY) ?? "1") || 0),
-  muted: false,
-});
-/** Base volume per device id — its level when the master is at 100 %. */
-const baseVolume = new Map<string, number>();
-/** True while setMaster / setMasterMuted writes device volumes. */
-let applyingMaster = false;
-
-function clamp01(x: number) {
-  return Math.min(1, Math.max(0, x));
+/** Overlay levels still in flight onto a fresh status. */
+function overlayInFlight(s: LiveStatus) {
+  const now = Date.now();
+  for (const d of allDevices(s)) {
+    const f = inFlight.get(d.id);
+    if (!f) continue;
+    const echoed = Math.abs(f.volume - d.volume) < 0.005 && f.muted === d.muted;
+    if (echoed || now > f.until) inFlight.delete(d.id);
+    else {
+      d.volume = f.volume;
+      d.muted = f.muted;
+    }
+  }
 }
 
-function baseOf(id: string, current: number) {
-  if (!baseVolume.has(id)) baseVolume.set(id, current);
-  return baseVolume.get(id)!;
+/** A device's own slider / mute button: `volume` is the effective level shown. */
+export function setVolume(id: string, name: string, volume: number, muted: boolean) {
+  const base = master.value > 0.02 ? clamp01(volume / master.value) : baseOf(name);
+  saveVolume(name, base, muted);
+  apply(id, clamp01(volume), muted || master.muted);
+}
+
+/** Push every device to base × master. */
+function applyMaster() {
+  for (const d of allDevices(live.status)) {
+    const e = effectiveVolume(d.name);
+    apply(d.id, e.volume, e.muted);
+  }
 }
 
 /** Set the master level (0–1) and rescale every device. */
@@ -272,28 +346,15 @@ export function setMaster(value: number) {
   master.value = clamp01(value);
   master.muted = false;
   localStorage.setItem(MASTER_KEY, String(master.value));
-  applyingMaster = true;
-  try {
-    for (const d of allDevices(live.status)) {
-      setVolume(d.id, d.name, clamp01(baseOf(d.id, d.volume) * master.value), false);
-    }
-  } finally {
-    applyingMaster = false;
-  }
+  localStorage.setItem(MASTER_KEY + ".muted", "0");
+  applyMaster();
 }
 
 /** Mute / unmute everything; levels are kept so unmuting restores them. */
 export function setMasterMuted(muted: boolean) {
   master.muted = muted;
-  applyingMaster = true;
-  try {
-    for (const d of allDevices(live.status)) {
-      baseOf(d.id, d.volume);
-      setVolume(d.id, d.name, d.volume, muted);
-    }
-  } finally {
-    applyingMaster = false;
-  }
+  localStorage.setItem(MASTER_KEY + ".muted", muted ? "1" : "0");
+  applyMaster();
 }
 
 /** VolumeControl handler: a click with an unchanged level is the mute button. */

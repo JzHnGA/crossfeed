@@ -94,6 +94,22 @@ struct Shared {
     /// During calibration, the audio thread reads clicks from here instead of
     /// the capture channel.
     calibration_source: Mutex<Option<CaptureRx>>,
+    /// Shared room layout `(version, JSON)`; version 0 = none set yet.
+    layout: Mutex<(u32, String)>,
+}
+
+/// Seal and send the current layout to every subscribed receiver.
+fn broadcast_layout(shared: &Shared, socket: &UdpSocket, peers: &mut HashMap<SocketAddr, Peer>) {
+    let (version, json) = shared.layout.lock().unwrap().clone();
+    if version == 0 {
+        return;
+    }
+    let (mut out, mut sealed) = (Vec::new(), Vec::new());
+    Message::Layout { session: shared.session, version, json }.encode(&mut out);
+    for (addr, p) in peers.iter_mut().filter(|(_, p)| p.subscribed) {
+        p.sealer.seal(&out, &mut sealed);
+        let _ = socket.send_to(&sealed, *addr);
+    }
 }
 
 /// This machine's own in-sync speakers: scheduler control, output, level.
@@ -147,6 +163,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         channels,
         source: Mutex::new(Analyzer::new(rate)),
         calibration_source: Mutex::new(None),
+        layout: Mutex::new((0, String::new())),
     });
 
     // Local playback: same scheduler, identity clock.
@@ -260,6 +277,27 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                         welcome(&shared, &mut out);
                         peer.sealer.seal(&out, &mut sealed);
                         let _ = socket.send_to(&sealed, from);
+                        // The layout rides along with every keepalive (1 Hz),
+                        // so a receiver that missed a broadcast catches up.
+                        let (version, json) = shared.layout.lock().unwrap().clone();
+                        if version > 0 {
+                            Message::Layout { session, version, json }.encode(&mut out);
+                            peer.sealer.seal(&out, &mut sealed);
+                            let _ = socket.send_to(&sealed, from);
+                        }
+                    }
+                    Message::Layout { json, .. } => {
+                        // An edit made on a receiver: adopt it and tell everyone.
+                        if json.len() <= crossfeed_core::packet::MAX_LAYOUT_BYTES {
+                            {
+                                let mut l = shared.layout.lock().unwrap();
+                                if l.1 != json {
+                                    l.0 += 1;
+                                    l.1 = json;
+                                }
+                            }
+                            broadcast_layout(&shared, &socket, &mut peers);
+                        }
                     }
                     Message::Nack { seqs, .. } => {
                         let h = shared.history.lock().unwrap();
@@ -585,6 +623,29 @@ impl SenderHandle {
         Ok(())
     }
 
+    /// Replace the shared room layout (JSON from the app) and send it to
+    /// every receiver.
+    pub fn set_layout(&self, json: String) -> Result<(), Error> {
+        if json.len() > crossfeed_core::packet::MAX_LAYOUT_BYTES {
+            return Err(format!("layout too large ({} bytes)", json.len()).into());
+        }
+        {
+            let mut l = self.shared.layout.lock().unwrap();
+            if l.1 == json {
+                return Ok(());
+            }
+            l.0 += 1;
+            l.1 = json;
+        }
+        broadcast_layout(&self.shared, &self.socket, &mut self.shared.peers.lock().unwrap());
+        Ok(())
+    }
+
+    /// The shared room layout `(version, JSON)`; version 0 = none yet.
+    pub fn layout(&self) -> (u32, String) {
+        self.shared.layout.lock().unwrap().clone()
+    }
+
     /// Calibration: ask a receiver to raise its OS output volume to 100 %
     /// (`on`) or put it back (`!on`).
     pub fn set_peer_sys_boost(&self, addr: SocketAddr, on: bool) -> Result<(), Error> {
@@ -668,7 +729,7 @@ impl SenderHandle {
     /// Measure each device's real acoustic delay with a microphone and set
     /// offsets so everything is heard at once. Blocks while the mic records.
     /// The device with the largest delay becomes the reference (offset 0).
-    pub fn run_calibration(&self, devices: &[CalibrationDevice]) -> Result<Vec<CalibrationOutcome>, Error> {
+    pub fn run_calibration(&self, devices: &[CalibrationDevice], mic: Option<&str>) -> Result<Vec<CalibrationOutcome>, Error> {
         const CLICKS: usize = 6;
         const LEAD_NS: i64 = 300_000_000;
 
@@ -706,7 +767,7 @@ impl SenderHandle {
 
         // Measure each device in turn. Volumes are restored no matter how
         // this returns (e.g. no microphone).
-        let measured = self.measure_devices(devices, CLICKS, LEAD_NS);
+        let measured = self.measure_devices(devices, CLICKS, LEAD_NS, mic);
 
         // Restore OS volumes, then Crossfeed volumes.
         for _ in 0..2 {
@@ -768,6 +829,7 @@ impl SenderHandle {
         devices: &[CalibrationDevice],
         clicks: usize,
         lead_ns: i64,
+        mic: Option<&str>,
     ) -> Result<Vec<(CalibrationDevice, f64)>, Error> {
         use crossfeed_core::calibrate;
         let rate = self.shared.rate;
@@ -819,7 +881,7 @@ impl SenderHandle {
                 .name("cf-cal-feed".into())
                 .spawn(move || feed_clicks(rate, channels, &train, first_capture_ns, cal_tx))
                 .map_err(|e| Box::new(e) as Error)?;
-            let mic_res = crossfeed_audio::mic::capture(mic_duration);
+            let mic_res = crossfeed_audio::mic::capture_from(mic, mic_duration);
             self.shared.calibration_source.lock().unwrap().take();
             let _ = feeder.join();
             let mic = mic_res?;

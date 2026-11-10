@@ -46,8 +46,18 @@ const SLOPE_ALPHA: f64 = 0.025;
 /// thrown away.
 const STEP_NS: f64 = 100_000_000.0;
 
-/// Consecutive out-of-fit samples that trigger a full resync.
+/// Consecutive out-of-fit samples with a clean round trip that trigger a
+/// full resync.
 const STEP_RUN: u32 = 3;
+
+/// A sample whose round trip is within this of the best seen is "clean":
+/// queueing can move its offset by at most half of this.
+const CLEAN_RTT_NS: i64 = 20_000_000;
+
+/// Consecutive out-of-fit samples of any kind that trigger a resync anyway
+/// (~2 s at 20 exchanges per second): a real step on a path that also got
+/// slower, so no sample is clean any more.
+const SPIKE_RUN: u32 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockSample {
@@ -175,8 +185,11 @@ pub struct ClockSync {
     /// Smoothed drift (fraction); the scheduler consumes this.
     slope: f64,
     /// Consecutive samples that disagreed with the fitted line by more than
-    /// [`STEP_NS`]; at [`STEP_RUN`] the estimate is reset.
+    /// [`STEP_NS`]; at [`SPIKE_RUN`] the estimate is reset.
     step_run: u32,
+    /// Of those, consecutive ones with a near-minimal round trip; at
+    /// [`STEP_RUN`] the estimate is reset.
+    clean_step_run: u32,
 }
 
 impl Default for ClockSync {
@@ -200,6 +213,7 @@ impl ClockSync {
             identity: false,
             slope: 0.0,
             step_run: 0,
+            clean_step_run: 0,
         }
     }
 
@@ -219,6 +233,7 @@ impl ClockSync {
             self.stats = ClockStats::default();
             self.slope = 0.0;
             self.step_run = 0;
+            self.clean_step_run = 0;
         }
     }
 
@@ -230,10 +245,24 @@ impl ClockSync {
         // the fitted line by roughly the suspended duration. Old buckets
         // would otherwise poison the envelope for up to the full 64 s window
         // while the scheduler keeps playing to the stale estimate.
+        //
+        // A burst of queueing (Wi-Fi sharing the 2.4 GHz radio with
+        // Bluetooth audio, power save) also throws the *offset* of a sample
+        // off by up to half its round trip, for several exchanges in a row.
+        // Resetting on that silences playback for seconds while the sync
+        // reconverges. So only a deviating sample whose round trip is close
+        // to the best seen counts as evidence of a step — its offset cannot
+        // be more than a few ms off from queueing. Deviating samples with an
+        // inflated round trip only reset after a much longer run (a real
+        // step on a path that also got slower).
         if let Some(l) = self.line {
             if (s.offset_ns() - l.eval(s.local_mid() as f64)).abs() > STEP_NS {
+                let clean = self.stats.rtt_min_ns > 0 && s.delay_ns() <= self.stats.rtt_min_ns + CLEAN_RTT_NS;
                 self.step_run += 1;
-                if self.step_run >= STEP_RUN {
+                if clean {
+                    self.clean_step_run += 1;
+                }
+                if self.clean_step_run >= STEP_RUN || self.step_run >= SPIKE_RUN {
                     self.reset();
                 } else {
                     // Not a confirmed step yet; don't feed it into the
@@ -243,6 +272,7 @@ impl ClockSync {
                 }
             } else {
                 self.step_run = 0;
+                self.clean_step_run = 0;
             }
         }
         self.stats.samples += 1;
@@ -409,6 +439,19 @@ mod tests {
         }
         tick(&mut c2, local2, step);
         assert!(c2.is_ready(), "single spike wrongly reset the estimate");
+        // Nor may a burst of queueing (Wi-Fi + Bluetooth on one radio): one
+        // direction held up 300 ms for half a second puts every sample's
+        // offset ~150 ms off the fit, but each also has a 300 ms round trip.
+        for _ in 0..10 {
+            let t1 = local2;
+            let remote = |l: f64| l * (1.0 + ppm * 1e-6) + offset;
+            let t2 = remote(t1 + 300_000_000.0);
+            let t3 = t2 + 20_000.0;
+            let t4 = t1 + 300_000_000.0 + 20_000.0 + 1_000_000.0;
+            c2.add(ClockSample { t1: t1 as i64, t2: t2 as i64, t3: t3 as i64, t4: t4 as i64 });
+            local2 += 50_000_000.0;
+        }
+        assert!(c2.is_ready(), "a queueing burst wrongly reset the estimate");
         // Reconverge after the step.
         for _ in 0..1200 {
             tick(&mut c, local, step);

@@ -133,6 +133,9 @@ export interface LiveStatus {
   baseDelayMs: number;
   sourceSpectrum: number[] | null;
   devices: LiveDevice[];
+  /** Shared room layout (JSON) held by the sender; null until one is set. */
+  layout: string | null;
+  layoutVersion: number;
 }
 
 export type Transport = "unknown" | "built-in" | "bluetooth" | "usb" | "hdmi" | "airplay" | "virtual" | "other";
@@ -166,10 +169,14 @@ export const liveApi = {
   setOffset: async (id: string, ms: number) => (need(), invoke<void>("live_set_offset", { id, ms })),
   setVolume: async (id: string, volume: number, muted: boolean) => (need(), invoke<void>("live_set_volume", { id, volume, muted })),
   setChannel: async (id: string, channel: number) => (need(), invoke<void>("live_set_channel", { id, channel })),
-  calibrate: async () => (need(), invoke<{ name: string; measuredDelayMs: number; offsetMs: number; status: string }[]>("live_calibrate")),
+  /** `mic`: input device to listen with; null = the default microphone. */
+  calibrate: async (mic: string | null = null) =>
+    (need(), invoke<{ name: string; measuredDelayMs: number; offsetMs: number; status: string }[]>("live_calibrate", { mic })),
+  inputs: async () => (need(), invoke<string[]>("live_inputs")),
   spectra: async () => (need(), invoke<Spectra>("live_spectra")),
   outputs: async () => (need(), invoke<OutputItem[]>("live_outputs")),
   setOutput: async (id: string, name: string | null) => (need(), invoke<void>("live_set_output", { id, name })),
+  setLayout: async (json: string) => (need(), invoke<void>("live_set_layout", { json })),
   addOutput: async (name: string) => (need(), invoke<void>("live_add_output", { name })),
   removeOutput: async (id: string) => (need(), invoke<void>("live_remove_output", { id })),
   setAutoDelay: async (on: boolean) => (need(), invoke<void>("live_set_auto_delay", { on })),

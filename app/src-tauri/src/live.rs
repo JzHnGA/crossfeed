@@ -147,6 +147,9 @@ pub struct LiveStatus {
     pub source_spectrum: Option<Vec<u8>>,
     /// Receivers (sender view) or this device (receiver view).
     pub devices: Vec<LiveDevice>,
+    /// Shared room layout (JSON) and its version; 0 = none yet.
+    pub layout: Option<String>,
+    pub layout_version: u32,
 }
 
 #[derive(Serialize, Clone)]
@@ -172,7 +175,9 @@ enum Cmd {
     Spectra(Reply<Spectra>),
     Output(String, Option<String>, Reply<Result<(), String>>),
     AutoDelay(bool, Reply<Result<(), String>>),
-    Calibrate(Reply<Result<Vec<CalibrationResult>, String>>),
+    /// Microphone to listen with (`None` = the default input).
+    Calibrate(Option<String>, Reply<Result<Vec<CalibrationResult>, String>>),
+    Layout(String, Reply<Result<(), String>>),
     AddOutput(String, Reply<Result<(), String>>),
     RemoveOutput(String, Reply<Result<(), String>>),
 }
@@ -224,14 +229,19 @@ impl LiveService {
     pub fn set_output(&self, id: String, name: Option<String>) -> Result<(), String> {
         self.call(|t| Cmd::Output(id, name, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
-    pub fn calibrate(&self) -> Result<Vec<CalibrationResult>, String> {
-        self.call(Cmd::Calibrate).unwrap_or_else(|| Err("live service stopped".into()))
+    pub fn calibrate(&self, mic: Option<String>) -> Result<Vec<CalibrationResult>, String> {
+        self.call(|t| Cmd::Calibrate(mic, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn set_auto_delay(&self, on: bool) -> Result<(), String> {
         self.call(|t| Cmd::AutoDelay(on, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn spectra(&self) -> Spectra {
         self.call(Cmd::Spectra).unwrap_or_default()
+    }
+    /// Share a room-layout edit: the sender adopts it and sends it to every
+    /// device; a receiver forwards it to the sender.
+    pub fn set_layout(&self, json: String) -> Result<(), String> {
+        self.call(|t| Cmd::Layout(json, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     /// Receiver: also play on another output of this computer (e.g. a
     /// second Bluetooth speaker), in sync, as a device of its own.
@@ -310,6 +320,11 @@ impl Session {
             _ => Err("not receiving".into()),
         }
     }
+}
+
+/// Network name of an extra output's receiver: "<this computer> · <speaker>".
+fn extra_name(output: &str) -> String {
+    format!("{} · {}", device_name(), short_output(output))
 }
 
 /// Short label for an output: Windows names look like "Headphones (iHome
@@ -502,7 +517,7 @@ impl Actor {
                 };
                 let _ = reply.send(s);
             }
-            Cmd::Calibrate(reply) => {
+            Cmd::Calibrate(mic, reply) => {
                 let r = match &self.session {
                     Session::Sender { handle, .. } => {
                         let mut targets: Vec<crossfeed_net::sender::CalibrationDevice> = Vec::new();
@@ -515,7 +530,7 @@ impl Actor {
                         if targets.is_empty() {
                             Err("no devices to calibrate".into())
                         } else {
-                            handle.run_calibration(&targets).map(|o| {
+                            handle.run_calibration(&targets, mic.as_deref()).map(|o| {
                                 o.into_iter()
                                     .map(|x| CalibrationResult { name: x.name, measured_delay_ms: x.measured_delay_ms, offset_ms: x.offset_ms, status: x.status })
                                     .collect()
@@ -536,6 +551,14 @@ impl Actor {
                 };
                 let _ = reply.send(r);
             }
+            Cmd::Layout(json, reply) => {
+                let r = match &self.session {
+                    Session::Sender { handle, .. } => handle.set_layout(json).map_err(|e| e.to_string()),
+                    Session::Receiver { handle, .. } => handle.propose_layout(json).map_err(|e| e.to_string()),
+                    Session::Idle => Ok(()),
+                };
+                let _ = reply.send(r);
+            }
             Cmd::AddOutput(output, reply) => {
                 let id = format!("out:{}", self.next_extra);
                 let r = match &mut self.session {
@@ -544,7 +567,7 @@ impl Actor {
                             Err(format!("already playing on {output}"))
                         } else {
                             start_receiver(ReceiverOptions {
-                                name: format!("{} · {}", device_name(), short_output(&output)),
+                                name: extra_name(&output),
                                 sender: *sender_addr,
                                 output: Some(output.clone()),
                                 strict_output: true,
@@ -701,7 +724,9 @@ impl Actor {
                 };
                 let mut v = vec![one("self", &device_name(), "self", handle)];
                 for e in extras {
-                    let mut d = one(&e.id, short_output(&e.output), "extra", &e.handle);
+                    // Same name the sender sees, so layouts and per-device
+                    // settings line up on both machines.
+                    let mut d = one(&e.id, &extra_name(&e.output), "extra", &e.handle);
                     if d.output.is_empty() {
                         d.output = e.output.clone();
                     }
@@ -783,12 +808,16 @@ impl Actor {
                 s.capture_peak_db = self.peak.map(|p| 20.0 * (p.max(1e-6) as f64).log10());
                 s.capture_error = capture.last_error();
                 s.source_spectrum = Some(handle.source_spectrum().to_vec());
+                let (v, json) = handle.layout();
+                (s.layout_version, s.layout) = (v, (v > 0).then_some(json));
             }
             Session::Receiver { handle, sender_name, sender_addr, .. } => {
                 s.role = "receiver";
                 s.sender_name = Some(sender_name.clone());
                 s.sender_addr = Some(sender_addr.to_string());
                 s.local_output = Some(handle.output_name());
+                let (v, json) = handle.layout();
+                (s.layout_version, s.layout) = (v, (v > 0).then_some(json));
             }
         }
         s

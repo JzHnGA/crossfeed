@@ -16,8 +16,29 @@
   let role = $derived(live.status?.role ?? "idle");
   let devices = $derived(allDevices(live.status));
 
+  // Which microphone listens: "" = the system default. An external mic at
+  // the listening position beats the laptop's own, which sits next to its
+  // speaker and hears it far louder than the others.
+  const MIC_KEY = "crossfeed.calMic";
+  let mics = $state<string[]>([]);
+  let mic = $state(localStorage.getItem(MIC_KEY) ?? "");
+  async function loadMics() {
+    try {
+      mics = await liveApi.inputs();
+      if (mic && !mics.includes(mic)) mic = "";
+    } catch {
+      mics = [];
+    }
+  }
+  function pickMic(v: string) {
+    mic = v;
+    if (v) localStorage.setItem(MIC_KEY, v);
+    else localStorage.removeItem(MIC_KEY);
+  }
+
   onMount(() => {
     startPolling();
+    loadMics();
     return () => stopPolling();
   });
 
@@ -30,7 +51,7 @@
     error = "";
     results = [];
     try {
-      results = await liveApi.calibrate();
+      results = await liveApi.calibrate(mic || null);
       await new Promise((r) => setTimeout(r, 300));
       justDone = true;
       setTimeout(() => (justDone = false), 700);
@@ -64,6 +85,17 @@
         <li>{t("cal.step2")}</li>
         <li>{t("cal.step3")}</li>
       </ol>
+
+      <div class="field">
+        <label class="label" for="calmic">{t("cal.mic")}</label>
+        <select id="calmic" class="select" onfocus={loadMics} disabled={running} onchange={(e) => pickMic(e.currentTarget.value)}>
+          <option value="" selected={mic === ""}>{t("cal.micDefault")}</option>
+          {#each mics as m (m)}
+            <option value={m} selected={mic === m}>{m}</option>
+          {/each}
+        </select>
+        <p class="hint">{t("cal.micHelp")}</p>
+      </div>
 
       <ul class="devices">
         {#each devices as d, i (d.id)}
@@ -124,6 +156,11 @@
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .res { display: flex; gap: var(--ef-space-4); align-items: center; }
   .muted { color: var(--text-muted); font-size: var(--ef-fs-caption); }
+
+  .field { display: flex; flex-direction: column; gap: var(--ef-space-2); }
+  .label { font-size: var(--ef-fs-caption); font-weight: var(--ef-fw-medium); color: var(--text-muted); letter-spacing: 0.04em; }
+  .select { height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); background: var(--surface-base); color: var(--text-strong); font: inherit; font-size: var(--ef-fs-caption); min-width: 0; max-width: 100%; }
+  .hint { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
 
   .primary { align-self: flex-start; }
 </style>

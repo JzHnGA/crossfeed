@@ -54,6 +54,8 @@ pub struct ReceiverHandle {
     loss: Arc<Mutex<LossTracker>>,
     sealer: Arc<Sealer>,
     offset_ns: Arc<AtomicI64>,
+    /// Shared room layout last received from the sender.
+    layout: Arc<Mutex<(u32, String)>>,
     level: Arc<Level>,
     threads: Vec<JoinHandle<()>>,
     socket: UdpSocket,
@@ -146,6 +148,8 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     let loss = Arc::new(Mutex::new(LossTracker::new(delay - 20_000_000)));
     let stop = Arc::new(AtomicBool::new(false));
     let offset_ns = Arc::new(AtomicI64::new(opts.user_offset_ns));
+    // Shared room layout from the sender: (version, JSON); version 0 = none yet.
+    let layout = Arc::new(Mutex::new((0u32, String::new())));
     let mut threads = Vec::new();
 
     // Inbound: audio, clock replies, welcome updates.
@@ -155,6 +159,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let (test_outage, recovery) = (opts.test_outage, opts.recovery);
         let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
         let meta = meta.clone();
+        let layout = layout.clone();
         let recorder = opts.record_clock.map(|p| {
             let mut f = std::fs::File::create(&p).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
             use std::io::Write;
@@ -210,6 +215,13 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     }
                     Ok(Message::SetVolume { volume, muted, .. }) => lvl.set(volume, muted),
                     Ok(Message::SetChannel { channel, .. }) => lvl.set_channel(channel),
+                    Ok(Message::Layout { version, json, .. }) => {
+                        // Ignore an older copy that arrived late.
+                        let mut l = layout.lock().unwrap();
+                        if version >= l.0 {
+                            *l = (version, json);
+                        }
+                    }
                     Ok(Message::SysBoost { on: true, .. }) if boosted.is_none() => {
                         let name = meta.lock().unwrap().name.clone();
                         let name = if name.is_empty() { crossfeed_audio::default_output_name().unwrap_or_default() } else { name };
@@ -310,7 +322,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, layout, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
@@ -380,6 +392,25 @@ impl ReceiverHandle {
 
     pub fn output_name(&self) -> String {
         self.playback.lock().unwrap().name()
+    }
+
+    /// The shared room layout `(version, JSON)` from the sender; version 0
+    /// until the sender has one.
+    pub fn layout(&self) -> (u32, String) {
+        self.layout.lock().unwrap().clone()
+    }
+
+    /// Send a layout edit made on this device to the sender, which adopts it
+    /// and passes it on to every device (including back to this one).
+    pub fn propose_layout(&self, json: String) -> Result<(), Error> {
+        if json.len() > crossfeed_core::packet::MAX_LAYOUT_BYTES {
+            return Err(format!("layout too large ({} bytes)", json.len()).into());
+        }
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
+        Message::Layout { session: self.session, version: 0, json }.encode(&mut out);
+        self.sealer.seal(&out, &mut sealed);
+        self.socket.send_to(&sealed, self.sender)?;
+        Ok(())
     }
 
     /// Why the output is not playing (device missing, stream failed), or

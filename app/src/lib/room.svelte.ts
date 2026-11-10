@@ -25,31 +25,89 @@ function load(): Saved {
 
 export const room = $state(load());
 
+/** Position key of the sender node: one per session, so not by name (a
+ *  receiver may only know the sender by its address). */
+export const SENDER_KEY = "sender";
+
 function save() {
   localStorage.setItem(KEY, JSON.stringify(room));
 }
 
+// ── Sharing: every device in a session shows the same layout ──
+// The sender holds the shared copy; edits made anywhere are sent to it and
+// come back to everyone (see live.svelte.ts).
+let publisher: ((json: string) => void) | null = null;
+/** Device names in the current session; the shared copy only carries these. */
+let known: Set<string> | null = null;
+
+export function setPublisher(f: ((json: string) => void) | null) {
+  publisher = f;
+}
+export function setKnownNames(names: string[]) {
+  known = new Set([...names, SENDER_KEY]);
+}
+
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** The layout as the compact JSON document devices exchange. */
+export function sharedJson(): string {
+  const pos: Saved["pos"] = {};
+  for (const [k, p] of Object.entries(room.pos)) if (!known || known.has(k)) pos[k] = { x: r3(p.x), y: r3(p.y) };
+  const choice: Saved["choice"] = {};
+  for (const [k, c] of Object.entries(room.choice)) if (!known || known.has(k)) choice[k] = c;
+  const listener = room.listener ? { x: r3(room.listener.x), y: r3(room.listener.y) } : null;
+  return JSON.stringify({ spatial: room.spatial, pos, listener, choice });
+}
+
+/** Adopt the session's shared layout (from the sender). */
+export function applyShared(json: string) {
+  try {
+    const s = JSON.parse(json);
+    room.spatial = !!s.spatial;
+    room.listener = s.listener ?? null;
+    // Positions and channel choices of this session's devices come from the
+    // shared copy (a device it no longer places goes back to automatic);
+    // remembered entries for devices not in the session are kept.
+    const pos = { ...room.pos };
+    const choice = { ...room.choice };
+    if (known) for (const k of known) {
+      delete pos[k];
+      delete choice[k];
+    }
+    room.pos = { ...pos, ...(s.pos ?? {}) };
+    room.choice = { ...choice, ...(s.choice ?? {}) };
+    save();
+  } catch {
+    /* malformed: keep ours */
+  }
+}
+
+function changed() {
+  save();
+  publisher?.(sharedJson());
+}
+
 export function setSpatial(on: boolean) {
   room.spatial = on;
-  save();
+  changed();
 }
 export function setPos(name: string, x: number, y: number) {
   room.pos[name] = { x, y };
-  save();
+  changed();
 }
 export function setListener(x: number, y: number) {
   room.listener = { x, y };
-  save();
+  changed();
 }
 export function setChoice(name: string, c: ChannelChoice) {
   if (c === "auto") delete room.choice[name];
   else room.choice[name] = c;
-  save();
+  changed();
 }
 export function resetLayout() {
   room.pos = {};
   room.listener = null;
-  save();
+  changed();
 }
 
 /** Dead zone around the listener where a device keeps playing stereo. */

@@ -64,8 +64,8 @@
         <span role="columnheader">{t("diag.device")}</span>
         <span role="columnheader" class="axis">
           <span class="axis-title">{live ? t("diag.liveEmitted") : t("diag.spectrum")}</span>
-          {#each ticks as v}
-            <span class="tick num" style:left="{tickPos(v)}%">{v > 0 ? "+" : ""}{v}</span>
+          {#each ticks as v, i}
+            <span class="tick num" class:first={i === 0 && tickPos(v) < 5} class:last={i === ticks.length - 1 && tickPos(v) > 95} style:left="{tickPos(v)}%">{v > 0 ? "+" : ""}{v}</span>
           {/each}
         </span>
         <span role="columnheader" class="r">{live ? t("diag.now") : t("diag.atBurst")}</span>
@@ -188,9 +188,16 @@
     color: var(--text-muted);
   }
   .r { text-align: right; justify-self: end; }
-  .axis { position: relative; height: 100%; }
-  .axis-title { position: absolute; left: 0; top: 50%; transform: translateY(-50%); }
+  /* Title on its own line, tick labels on the line below it: they never share a row. */
+  .cols { height: 40px; }
+  .axis { position: relative; height: 100%; align-self: stretch; }
+  .axis-title { position: absolute; left: 0; right: 0; top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tick { position: absolute; bottom: 1px; transform: translateX(-50%); font-size: 9px; letter-spacing: 0; text-transform: none; }
+  /* Edge ticks stay inside the column instead of being cut in half. */
+  .tick.first { transform: none; }
+  .tick.last { transform: translateX(-100%); }
+  .tick.first::before { left: 0; }
+  .tick.last::before { left: auto; right: 0; }
   .tick::before { content: ""; position: absolute; left: 50%; bottom: -3px; height: 3px; border-left: 1px solid var(--text-muted); }
 
   .ideal-row { min-height: 40px; }
