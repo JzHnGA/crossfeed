@@ -29,6 +29,21 @@ const OFFSET_KEY = "crossfeed.offset.";
 const VOLUME_KEY = "crossfeed.volume.";
 const LAST_SENDER_KEY = "crossfeed.lastSender";
 const MASTER_KEY = "crossfeed.master";
+const SEND_CODE_KEY = "crossfeed.sendCode";
+
+/**
+ * This machine's sender pairing code. Kept stable across sessions (in
+ * storage) so receivers that paired once — e.g. with auto-connect — can
+ * rejoin after the sender restarts without re-entering it.
+ */
+function senderCode(): string {
+  let c = localStorage.getItem(SEND_CODE_KEY) ?? "";
+  if (!/^\d{6}$/.test(c)) {
+    c = String(Math.floor(100000 + Math.random() * 900000));
+    localStorage.setItem(SEND_CODE_KEY, c);
+  }
+  return c;
+}
 
 /** Remember the sender we just joined, for auto-connect next time. */
 export function rememberSender(name: string, addr: string, code: string) {
@@ -47,12 +62,12 @@ export function setAutoConnect(on: boolean) {
   if (!on) autoJoinAttempted.clear();
 }
 
-function lastSender(): { name: string; addr: string; code: string } | null {
+function lastSender(): { name: string; addr: string; code?: string } | null {
   try {
     const s = JSON.parse(localStorage.getItem(LAST_SENDER_KEY) ?? "");
-    if (s && typeof s.addr === "string" && typeof s.code === "string") {
+    if (s && typeof s.addr === "string") {
       live.remembered = { name: s.name ?? s.addr, addr: s.addr };
-      return s;
+      return { name: s.name ?? s.addr, addr: s.addr, code: typeof s.code === "string" ? s.code : undefined };
     }
   } catch {
     /* not set */
@@ -60,7 +75,12 @@ function lastSender(): { name: string; addr: string; code: string } | null {
   return null;
 }
 
-const autoJoinAttempted = new Set<string>();
+/** Last auto-join attempt per remembered sender; a failed one retries after a backoff. */
+const autoJoinAttempted = new Map<string, number>();
+const AUTOJOIN_RETRY_MS = 30_000;
+/** How often an idle auto-connecting app rescans the network for senders. */
+const IDLE_SCAN_MS = 5_000;
+let lastScanAt = 0;
 export function savedOffset(name: string): number | null {
   const v = localStorage.getItem(OFFSET_KEY + name);
   return v === null ? null : Number(v);
@@ -117,6 +137,9 @@ async function poll() {
     }
     if (!all.some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? s.local?.id ?? null;
     syncLayout(s);
+    // Keep looking for the remembered sender while idle, so auto-connect
+    // fires even when the sender starts after this app.
+    if (live.autoConnect && s.role === "idle" && !live.scanning && Date.now() - lastScanAt > IDLE_SCAN_MS) void scan();
   } catch (e) {
     fail(e);
     stopPolling();
@@ -179,6 +202,7 @@ export function stopPolling() {
 export async function scan() {
   if (live.scanning) return;
   live.scanning = true;
+  lastScanAt = Date.now();
   try {
     live.peers = await liveApi.devices();
     const senders = live.peers.filter((p) => p.role === "sender");
@@ -196,39 +220,54 @@ function maybeAutoJoin() {
   if (!live.autoConnect) return;
   if (live.status?.role !== "idle") return;
   const s = lastSender();
-  if (!s) return;
-  if (autoJoinAttempted.has(s.addr)) return;
+  // Without a usable remembered code (e.g. a sender that restarted with a
+  // new one before this device persisted codes) auto-join cannot work; the
+  // user joins manually once and the new code is remembered.
+  if (!s?.code || !/^\d{6}$/.test(s.code)) return;
+  const last = autoJoinAttempted.get(s.addr) ?? 0;
+  if (Date.now() - last < AUTOJOIN_RETRY_MS) return;
   const peer = live.peers.find((p) => p.role === "sender" && (p.addr === s.addr || p.name === s.name));
   if (!peer) return;
-  autoJoinAttempted.add(s.addr);
+  autoJoinAttempted.set(s.addr, Date.now());
   const me = live.status?.name ?? "";
   void act(() =>
     liveApi.startReceiver({
       addr: peer.addr,
-      code: s.code,
+      code: s.code as string,
       senderName: peer.name,
       offsetMs: savedOffset(me) ?? 0,
       volume: effectiveVolume(me).volume,
     }),
-  );
+  ).then((ok) => {
+    if (ok) return;
+    // The join failed — most likely the remembered code no longer matches
+    // this sender. Drop the stored code so the user is asked for the
+    // current one, and stop auto-joining until they join successfully.
+    const cur = lastSender();
+    if (cur) localStorage.setItem(LAST_SENDER_KEY, JSON.stringify({ name: cur.name, addr: cur.addr }));
+    autoJoinAttempted.clear();
+  });
 }
 
-async function act(f: () => Promise<void>) {
+/** Run an action against the live service; resolves false if it failed. */
+async function act(f: () => Promise<void>): Promise<boolean> {
   live.busy = true;
   live.error = "";
   restored.clear();
   try {
     await f();
     await poll();
+    return true;
   } catch (e) {
     fail(e);
+    return false;
   } finally {
     live.busy = false;
   }
 }
 
 export const startSend = (delayMs: number) =>
-  act(() => liveApi.startSender({ source: live.source, delayMs, localOffsetMs: 0, localVolume: 1 }));
+  act(() => liveApi.startSender({ source: live.source, delayMs, localOffsetMs: 0, localVolume: 1, code: senderCode() }));
 
 export function join() {
   const addr = live.manualAddr.trim() || live.pick;

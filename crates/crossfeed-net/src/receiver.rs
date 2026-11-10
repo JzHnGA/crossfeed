@@ -54,6 +54,9 @@ pub struct ReceiverHandle {
     loss: Arc<Mutex<LossTracker>>,
     sealer: Arc<Sealer>,
     offset_ns: Arc<AtomicI64>,
+    /// Set when the sender stops answering; cleared by the next datagram
+    /// from it.
+    sender_gone: Arc<AtomicBool>,
     /// Shared room layout last received from the sender.
     layout: Arc<Mutex<(u32, String)>>,
     level: Arc<Level>,
@@ -69,6 +72,11 @@ pub struct ReceiverHandle {
 
 const CLOCK_INTERVAL: Duration = Duration::from_millis(25);
 const SUBSCRIBE_INTERVAL: Duration = Duration::from_secs(1);
+/// A receiver that hears nothing from the sender for this long assumes it
+/// stopped (or the network path died) and reports it via `sender_alive()`.
+/// The sender answers clock requests ~40×/s, so silence this long is
+/// unambiguous.
+const SENDER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Reports carry the spectrum display, so 10 Hz keeps it lively.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 /// Longest a calibration may hold this device's OS volume at 100 %.
@@ -147,6 +155,8 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     // 20 ms before they would be due.
     let loss = Arc::new(Mutex::new(LossTracker::new(delay - 20_000_000)));
     let stop = Arc::new(AtomicBool::new(false));
+    let last_rx = Arc::new(AtomicI64::new(now_ns()));
+    let sender_gone = Arc::new(AtomicBool::new(false));
     let offset_ns = Arc::new(AtomicI64::new(opts.user_offset_ns));
     // Shared room layout from the sender: (version, JSON); version 0 = none yet.
     let layout = Arc::new(Mutex::new((0u32, String::new())));
@@ -158,6 +168,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let (net, loss, stop, sender) = (net.clone(), loss.clone(), stop.clone(), opts.sender);
         let (test_outage, recovery) = (opts.test_outage, opts.recovery);
         let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
+        let (last_rx, sender_gone) = (last_rx.clone(), sender_gone.clone());
         let meta = meta.clone();
         let layout = layout.clone();
         let recorder = opts.record_clock.map(|p| {
@@ -183,11 +194,26 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         saved.restore();
                     }
                 }
-                let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
+                let (n, from) = match socket.recv_from(&mut buf) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::ConnectionReset {
+                            // The sender's port is closed (ICMP port
+                            // unreachable): it is gone for good.
+                            sender_gone.store(true, Ordering::Relaxed);
+                        } else if now_ns() - last_rx.load(Ordering::Relaxed) > SENDER_TIMEOUT.as_nanos() as i64 {
+                            // Read timeout with no sender traffic for too long.
+                            sender_gone.store(true, Ordering::Relaxed);
+                        }
+                        continue;
+                    }
+                };
                 let t4 = now_ns();
                 if from != sender {
                     continue;
                 }
+                last_rx.store(t4, Ordering::Relaxed);
+                sender_gone.store(false, Ordering::Relaxed);
                 if let Some((every, len)) = test_outage {
                     if (t4 - started) % (every.as_nanos() as i64) < (len.as_nanos() as i64) {
                         continue;
@@ -322,7 +348,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, layout, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, sender_gone, layout, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
@@ -361,6 +387,13 @@ pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Repor
 impl ReceiverHandle {
     pub fn stats(&self) -> ReceiverStats {
         self.net.lock().unwrap().stats()
+    }
+
+    /// Whether the sender still answers. Goes false a few seconds after its
+    /// traffic stops (immediately if its port reports unreachable) and true
+    /// again when a datagram from it arrives.
+    pub fn sender_alive(&self) -> bool {
+        !self.sender_gone.load(Ordering::Relaxed)
     }
 
     pub fn loss_stats(&self) -> LossStats {

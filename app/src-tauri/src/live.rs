@@ -33,6 +33,11 @@ pub struct SendRequest {
     pub mute: bool,
     #[serde(default = "one")]
     pub local_volume: f32,
+    /// Pairing code receivers must enter; `None` generates a random one
+    /// for this session only. The app passes a persisted code so receivers
+    /// with auto-connect can rejoin across sender restarts.
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 fn one() -> f32 {
@@ -629,7 +634,7 @@ impl Actor {
                 local_gain: if r.mute { 0.0 } else { 1.0 },
                 local_volume: r.local_volume,
                 advertise: true,
-                code: None,
+                code: r.code,
             },
             rx,
         )?;
@@ -738,6 +743,18 @@ impl Actor {
     }
 
     fn sample(&mut self) {
+        // A receiver whose sender vanished (stopped, or the path died)
+        // returns to idle on its own: the UI stops showing a dead session
+        // and auto-connect is free to rejoin.
+        let gone = match &self.session {
+            Session::Receiver { handle, sender_name, .. } if !handle.sender_alive() => Some(sender_name.clone()),
+            _ => None,
+        };
+        if let Some(name) = gone {
+            eprintln!("- sender {name} stopped answering; leaving the session");
+            self.reset();
+            return;
+        }
         match &self.session {
             Session::Sender { handle, .. } => handle.maintain(),
             Session::Receiver { handle, extras, .. } => {
