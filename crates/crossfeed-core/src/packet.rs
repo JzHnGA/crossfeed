@@ -568,9 +568,12 @@ impl Message {
                     let nl = *buf.get(at).ok_or(DecodeError::TooShort)? as usize;
                     let name = buf.get(at + 1..at + 1 + nl).ok_or(DecodeError::TooShort)?;
                     let name = String::from_utf8_lossy(name).into_owned();
-                    let report = decode_report(buf, at + 1 + nl).ok_or(DecodeError::TooShort)?;
+                    let rep_at = at + 1 + nl;
+                    let report = decode_report(buf, rep_at).ok_or(DecodeError::TooShort)?;
                     devices.push(GroupDevice { name, report });
-                    at += 1 + nl + REPORT_LEN;
+                    // Past the fixed report plus its output string.
+                    let out_len = *buf.get(rep_at + REPORT_LEN - 1).ok_or(DecodeError::TooShort)? as usize;
+                    at = rep_at + REPORT_LEN + out_len;
                 }
                 Ok(Message::Group { session, devices })
             }
