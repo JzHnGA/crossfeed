@@ -11,7 +11,7 @@ use crossfeed_audio::sysvol::{self, SavedVolume};
 use crossfeed_audio::{now_ns, Route, Transport};
 use crossfeed_audio::sleep::{inhibit_sleep, SleepGuard};
 use crossfeed_core::loss::{LossStats, LossTracker};
-use crossfeed_core::packet::{Message, Report, REJECT_RATE_LIMIT};
+use crossfeed_core::packet::{GroupDevice, Message, Report, REJECT_RATE_LIMIT};
 use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ClockSample, ReceiverConfig, ReceiverStats, SyncState};
 
@@ -57,6 +57,9 @@ pub struct ReceiverHandle {
     /// Set when the sender stops answering; cleared by the next datagram
     /// from it.
     sender_gone: Arc<AtomicBool>,
+    /// Every paired device's latest report, relayed by the sender so this
+    /// screen can show the whole group, not just itself.
+    group: Arc<Mutex<Vec<GroupDevice>>>,
     /// Shared room layout last received from the sender.
     layout: Arc<Mutex<(u32, String)>>,
     level: Arc<Level>,
@@ -157,6 +160,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     let stop = Arc::new(AtomicBool::new(false));
     let last_rx = Arc::new(AtomicI64::new(now_ns()));
     let sender_gone = Arc::new(AtomicBool::new(false));
+    let group = Arc::new(Mutex::new(Vec::new()));
     let offset_ns = Arc::new(AtomicI64::new(opts.user_offset_ns));
     // Shared room layout from the sender: (version, JSON); version 0 = none yet.
     let layout = Arc::new(Mutex::new((0u32, String::new())));
@@ -168,7 +172,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let (net, loss, stop, sender) = (net.clone(), loss.clone(), stop.clone(), opts.sender);
         let (test_outage, recovery) = (opts.test_outage, opts.recovery);
         let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
-        let (last_rx, sender_gone) = (last_rx.clone(), sender_gone.clone());
+        let (last_rx, sender_gone, group) = (last_rx.clone(), sender_gone.clone(), group.clone());
         let meta = meta.clone();
         let layout = layout.clone();
         let recorder = opts.record_clock.map(|p| {
@@ -275,6 +279,9 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         // (Bluetooth) device: lost packets stay playable longer.
                         loss.lock().unwrap().max_age_ns = (target_delay_ns - 20_000_000).max(10_000_000);
                     }
+                    Ok(Message::Group { devices, .. }) => {
+                        *group.lock().unwrap() = devices;
+                    }
                     _ => {}
                 }
             }
@@ -348,7 +355,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, sender_gone, layout, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, sender_gone, group, layout, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
@@ -401,6 +408,12 @@ impl ReceiverHandle {
     /// sender; matching this against a peer's address finds it there.
     pub fn local_addr(&self) -> String {
         self.socket.local_addr().map(|a| a.to_string()).unwrap_or_default()
+    }
+
+    /// Every paired device's latest report, relayed by the sender (the
+    /// sender's own speakers are not included — they are the sender).
+    pub fn group(&self) -> Vec<GroupDevice> {
+        self.group.lock().unwrap().clone()
     }
 
     pub fn loss_stats(&self) -> LossStats {

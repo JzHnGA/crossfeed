@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crossfeed_audio::{capture_channel, now_ns, CaptureRx, CaptureTx, Route, Transport};
 use crossfeed_audio::sleep::{inhibit_sleep, SleepGuard};
-use crossfeed_core::packet::{is_sealed, AudioPacket, Codec, Message, Report, REJECT_RATE_LIMIT};
+use crossfeed_core::packet::{is_sealed, AudioPacket, Codec, GroupDevice, Message, Report, GROUP_MAX_DEVICES, REJECT_RATE_LIMIT};
 use crossfeed_core::rt::{self, NetSide};
 use crossfeed_core::{ReceiverConfig, ReceiverStats, Sender};
 
@@ -125,6 +125,12 @@ pub struct SenderHandle {
     base_delay_ns: AtomicI64,
     auto_delay: AtomicBool,
     delay_reason: Mutex<String>,
+    /// Recent output-latency floor per device label. Driver-reported
+    /// latency jitters by up to a buffer (Bluetooth especially), which
+    /// would otherwise flip the auto delay between two steps and re-seek
+    /// every device each time. The floor follows drops instantly and
+    /// rises only after a few seconds.
+    latency_floor: Mutex<HashMap<String, (f64, Instant)>>,
     _advert: Option<Advert>,
     /// Keep this machine awake for the lifetime of the session.
     _sleep: SleepGuard,
@@ -193,7 +199,33 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
             let mut openers: HashMap<SocketAddr, Opener> = HashMap::new();
             let mut stale: HashMap<SocketAddr, StalePeer> = HashMap::new();
             let mut attempts: HashMap<IpAddr, VecDeque<Instant>> = HashMap::new();
+            let mut last_group = Instant::now();
             while !shared.stop.load(Ordering::Relaxed) {
+                // Relay every device's latest report to every peer, so each
+                // screen can show the whole group (state, sync error,
+                // spectrum, trim) — reports only travel receiver → sender,
+                // and the sender is the one place they all meet. Runs here,
+                // not only on datagrams, so it fires on quiet networks too.
+                if last_group.elapsed() >= Duration::from_millis(150) {
+                    last_group = Instant::now();
+                    let devices: Vec<GroupDevice> = {
+                        let peers = shared.peers.lock().unwrap();
+                        peers
+                            .iter()
+                            .filter(|(_, p)| p.subscribed)
+                            .filter_map(|(_, p)| p.report.clone().map(|r| GroupDevice { name: p.name.clone(), report: r }))
+                            .take(GROUP_MAX_DEVICES)
+                            .collect()
+                    };
+                    if !devices.is_empty() {
+                        Message::Group { session, devices }.encode(&mut out);
+                        let mut peers = shared.peers.lock().unwrap();
+                        for (addr, p) in peers.iter().filter(|(_, p)| p.subscribed) {
+                            p.sealer.seal(&out, &mut sealed);
+                            let _ = socket.send_to(&sealed, *addr);
+                        }
+                    }
+                }
                 let Ok((n, from)) = socket.recv_from(&mut buf) else {
                     prune(&shared, &mut openers, &mut stale);
                     continue;
@@ -402,6 +434,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         base_delay_ns: AtomicI64::new(opts.target_delay_ns),
         auto_delay: AtomicBool::new(true),
         delay_reason: Mutex::new(String::new()),
+        latency_floor: Mutex::new(HashMap::new()),
         _advert: advert,
         _sleep: inhibit_sleep(),
         session,
@@ -536,11 +569,14 @@ impl SenderHandle {
     /// Auto mode: the shared delay must cover the slowest device's output
     /// latency (Bluetooth ≈ 150–300 ms, AirPlay ≈ 2 s) plus any negative
     /// trim, with headroom for the network; otherwise that device can only
-    /// buffer. Raises promptly, lowers with hysteresis.
+    /// buffer. Raises promptly, lowers with hysteresis. Latency reports
+    /// are smoothed per device so a jittery driver cannot oscillate the
+    /// delay (each change re-seeks every device).
     fn adapt_delay(&self) {
         const HEADROOM_MS: f64 = 130.0;
         let mut need = (0.0f64, String::new());
         let mut consider = |name: &str, latency_ms: f64, offset_ms: f64, transport: Transport| {
+            let latency_ms = self.smoothed_latency(name, latency_ms);
             let n = latency_ms + (-offset_ms).max(0.0) + HEADROOM_MS;
             if n > need.0 {
                 let trim = if offset_ms < 0.0 { format!(", trim {offset_ms:.0} ms") } else { String::new() };
@@ -548,7 +584,7 @@ impl SenderHandle {
             }
         };
         if let Some((t, l)) = self.local_output_info() {
-            consider(&self.name, l, self.local_offset_ns.load(Ordering::Relaxed) as f64 / 1e6, t);
+            consider(&self.name.clone(), l, self.local_offset_ns.load(Ordering::Relaxed) as f64 / 1e6, t);
         }
         for p in self.peers() {
             if let Some(r) = &p.report {
@@ -561,9 +597,29 @@ impl SenderHandle {
         let want = want.min(3000.0);
         let cur = self.target_delay_ns() as f64 / 1e6;
         *self.delay_reason.lock().unwrap() = if need.0 > base { need.1 } else { String::new() };
-        if want > cur + 0.5 || want < cur - 50.0 {
+        // Raise only for a full step above (the report jittered around a
+        // step boundary would otherwise flip the delay back and forth);
+        // lower with a wide margin.
+        if want > cur + 9.0 || want < cur - 50.0 {
             self.apply_delay((want * 1e6) as i64);
         }
+    }
+
+    /// Floor of the driver's reported latency: drops apply immediately,
+    /// rises only after [`LATENCY_FLOOR_HOLD`] so one jittery report
+    /// cannot move the shared delay.
+    fn smoothed_latency(&self, key: &str, ms: f64) -> f64 {
+        const LATENCY_FLOOR_HOLD: Duration = Duration::from_secs(3);
+        let mut m = self.latency_floor.lock().unwrap();
+        let e = m.entry(key.to_string()).or_insert((ms, Instant::now()));
+        if ms < e.0 {
+            e.0 = ms;
+            e.1 = Instant::now();
+        } else if e.1.elapsed() >= LATENCY_FLOOR_HOLD {
+            e.0 = ms;
+            e.1 = Instant::now();
+        }
+        e.0
     }
 
     /// Auto shared delay on/off (on by default).

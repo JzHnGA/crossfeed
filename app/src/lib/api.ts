@@ -133,6 +133,9 @@ export interface LiveStatus {
   baseDelayMs: number;
   sourceSpectrum: number[] | null;
   devices: LiveDevice[];
+  /** Receiver view: the group's other devices, relayed by the sender
+   * (live data, not controllable from here). */
+  peers: LiveDevice[];
   /** Shared room layout (JSON) held by the sender; null until one is set. */
   layout: string | null;
   layoutVersion: number;

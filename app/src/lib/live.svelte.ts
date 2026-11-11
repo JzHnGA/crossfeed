@@ -135,7 +135,7 @@ async function poll() {
       const v = effectiveVolume(d.name);
       if (Math.abs(v.volume - d.volume) > 0.005 || v.muted !== d.muted) apply(d.id, v.volume, v.muted);
     }
-    if (!all.some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? s.local?.id ?? null;
+    if (![...all, ...(s.peers ?? [])].some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? s.local?.id ?? null;
     syncLayout(s);
     // Keep looking for the remembered sender while idle, so auto-connect
     // fires even when the sender starts after this app.

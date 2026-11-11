@@ -76,6 +76,10 @@ const KIND_SYS_BOOST: u8 = 16;
 const KIND_LAYOUT: u8 = 17;
 /// Largest layout document that still fits a sealed datagram.
 pub const MAX_LAYOUT_BYTES: usize = 1200;
+const KIND_GROUP: u8 = 18;
+/// Devices per group digest: keeps the datagram under [`MAX_DATAGRAM`]
+/// even with maximal names (a report is [`REPORT_LEN`] bytes, a name ≤ 64).
+pub const GROUP_MAX_DEVICES: usize = 7;
 
 /// Which part of the stereo stream a device plays (on all its speakers).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,6 +138,13 @@ pub struct Report {
     pub output: String,
 }
 
+/// A device together with its latest report: one entry of [`Message::Group`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupDevice {
+    pub name: String,
+    pub report: Report,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Codec {
@@ -141,6 +152,71 @@ pub enum Codec {
     PcmS16 = 0,
     /// 32-bit float PCM.
     PcmF32 = 1,
+}
+
+/// Append a [`Report`] in its fixed wire layout (see [`REPORT_LEN`]).
+fn encode_report(out: &mut Vec<u8>, r: &Report) {
+    for f in [r.sync_error_us, r.correction_ppm, r.drift_ppm, r.buffer_ms, r.clock_jitter_us, r.rtt_min_us, r.user_offset_ms] {
+        out.extend_from_slice(&f.to_le_bytes());
+    }
+    for u in [r.packets, r.late_packets, r.dropped_packets, r.missing_frames] {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out.extend_from_slice(&r.resyncs.to_le_bytes());
+    out.push(r.state);
+    out.extend_from_slice(&r.recovered.to_le_bytes());
+    out.extend_from_slice(&r.abandoned.to_le_bytes());
+    out.extend_from_slice(&r.volume.to_le_bytes());
+    out.push(r.muted as u8);
+    out.extend_from_slice(&r.spectrum);
+    out.push(r.channel as u8);
+    out.extend_from_slice(&r.output_latency_ms.to_le_bytes());
+    out.push(r.transport);
+    let mut end = r.output.len().min(48);
+    while !r.output.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push(end as u8);
+    out.extend_from_slice(&r.output.as_bytes()[..end]);
+}
+
+/// Parse a [`Report`] whose first byte sits at `at`; `None` when truncated.
+fn decode_report(buf: &[u8], at: usize) -> Option<Report> {
+    if buf.len() < at + REPORT_LEN {
+        return None;
+    }
+    let f = |i: usize| f32::from_le_bytes(u32_at(buf, at + 4 * i).to_le_bytes());
+    let u = |i: usize| u64_at(buf, at + 28 + 8 * i);
+    let out_len_at = at + 116;
+    let n = *buf.get(out_len_at)? as usize;
+    Some(Report {
+        sync_error_us: f(0),
+        correction_ppm: f(1),
+        drift_ppm: f(2),
+        buffer_ms: f(3),
+        clock_jitter_us: f(4),
+        rtt_min_us: f(5),
+        user_offset_ms: f(6),
+        packets: u(0),
+        late_packets: u(1),
+        dropped_packets: u(2),
+        missing_frames: u(3),
+        resyncs: u32_at(buf, at + 60),
+        state: buf[at + 64],
+        recovered: u64_at(buf, at + 65),
+        abandoned: u64_at(buf, at + 73),
+        volume: f32::from_le_bytes(u32_at(buf, at + 81).to_le_bytes()),
+        muted: buf[at + 85] != 0,
+        spectrum: {
+            let mut b = [0u8; crate::spectrum::BANDS];
+            b.copy_from_slice(&buf[at + 86..at + 86 + crate::spectrum::BANDS]);
+            b
+        },
+        channel: Channel::from_u8(buf[at + 110]),
+        output_latency_ms: f32::from_le_bytes(u32_at(buf, at + 111).to_le_bytes()),
+        transport: buf[at + 115],
+        output: String::from_utf8_lossy(buf.get(out_len_at + 1..out_len_at + 1 + n).unwrap_or(&[])).into_owned(),
+    })
 }
 
 impl Codec {
@@ -200,6 +276,11 @@ pub enum Message {
     /// shared copy, `version` increasing with every change. Receiver →
     /// sender: an edit made on that device (`version` ignored).
     Layout { session: u32, version: u32, json: String },
+    /// Sender → receivers: every paired device's latest report, relayed so
+    /// each screen can show the whole group (state, sync error, spectrum,
+    /// volume, trim) even though reports only travel receiver → sender.
+    /// The sender's own speakers are not included: they are the sender.
+    Group { session: u32, devices: Vec<GroupDevice> },
     PairRequest { nonce: u64, name: String, spake: Vec<u8> },
     PairResponse { nonce: u64, spake: Vec<u8>, confirm: [u8; 32] },
     PairReject { nonce: u64, reason: u8 },
@@ -311,28 +392,7 @@ impl Message {
             Message::Leave => put_common(out, KIND_LEAVE, 0),
             Message::Report { session, report: r } => {
                 put_common(out, KIND_REPORT, *session);
-                for f in [r.sync_error_us, r.correction_ppm, r.drift_ppm, r.buffer_ms, r.clock_jitter_us, r.rtt_min_us, r.user_offset_ms] {
-                    out.extend_from_slice(&f.to_le_bytes());
-                }
-                for u in [r.packets, r.late_packets, r.dropped_packets, r.missing_frames] {
-                    out.extend_from_slice(&u.to_le_bytes());
-                }
-                out.extend_from_slice(&r.resyncs.to_le_bytes());
-                out.push(r.state);
-                out.extend_from_slice(&r.recovered.to_le_bytes());
-                out.extend_from_slice(&r.abandoned.to_le_bytes());
-                out.extend_from_slice(&r.volume.to_le_bytes());
-                out.push(r.muted as u8);
-                out.extend_from_slice(&r.spectrum);
-                out.push(r.channel as u8);
-                out.extend_from_slice(&r.output_latency_ms.to_le_bytes());
-                out.push(r.transport);
-                let mut end = r.output.len().min(48);
-                while !r.output.is_char_boundary(end) {
-                    end -= 1;
-                }
-                out.push(end as u8);
-                out.extend_from_slice(&r.output.as_bytes()[..end]);
+                encode_report(out, r);
             }
             Message::SetChannel { session, channel } => {
                 put_common(out, KIND_SET_CHANNEL, *session);
@@ -391,6 +451,20 @@ impl Message {
                 out.push(n as u8);
                 for s in &seqs[..n] {
                     out.extend_from_slice(&s.to_le_bytes());
+                }
+            }
+            Message::Group { session, devices } => {
+                put_common(out, KIND_GROUP, *session);
+                let n = devices.len().min(GROUP_MAX_DEVICES);
+                out.push(n as u8);
+                for d in &devices[..n] {
+                    let mut end = d.name.len().min(63);
+                    while !d.name.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    out.push(end as u8);
+                    out.extend_from_slice(&d.name.as_bytes()[..end]);
+                    encode_report(out, &d.report);
                 }
             }
         }
@@ -483,46 +557,22 @@ impl Message {
             }
             KIND_LEAVE => Ok(Message::Leave),
             KIND_REPORT => {
-                if buf.len() < COMMON_LEN + REPORT_LEN {
-                    return Err(DecodeError::TooShort);
+                let report = decode_report(buf, 8).ok_or(DecodeError::TooShort)?;
+                Ok(Message::Report { session, report })
+            }
+            KIND_GROUP => {
+                let n = *buf.get(8).ok_or(DecodeError::TooShort)? as usize;
+                let mut devices = Vec::with_capacity(n);
+                let mut at = 9;
+                for _ in 0..n {
+                    let nl = *buf.get(at).ok_or(DecodeError::TooShort)? as usize;
+                    let name = buf.get(at + 1..at + 1 + nl).ok_or(DecodeError::TooShort)?;
+                    let name = String::from_utf8_lossy(name).into_owned();
+                    let report = decode_report(buf, at + 1 + nl).ok_or(DecodeError::TooShort)?;
+                    devices.push(GroupDevice { name, report });
+                    at += 1 + nl + REPORT_LEN;
                 }
-                let f = |i: usize| f32::from_le_bytes(u32_at(buf, 8 + 4 * i).to_le_bytes());
-                let u = |i: usize| u64_at(buf, 36 + 8 * i);
-                Ok(Message::Report {
-                    session,
-                    report: Report {
-                        sync_error_us: f(0),
-                        correction_ppm: f(1),
-                        drift_ppm: f(2),
-                        buffer_ms: f(3),
-                        clock_jitter_us: f(4),
-                        rtt_min_us: f(5),
-                        user_offset_ms: f(6),
-                        packets: u(0),
-                        late_packets: u(1),
-                        dropped_packets: u(2),
-                        missing_frames: u(3),
-                        resyncs: u32_at(buf, 68),
-                        state: buf[72],
-                        recovered: u64_at(buf, 73),
-                        abandoned: u64_at(buf, 81),
-                        volume: f32::from_le_bytes(u32_at(buf, 89).to_le_bytes()),
-                        muted: buf[93] != 0,
-                        spectrum: {
-                            let mut b = [0u8; crate::spectrum::BANDS];
-                            b.copy_from_slice(&buf[94..94 + crate::spectrum::BANDS]);
-                            b
-                        },
-                        channel: Channel::from_u8(buf[94 + crate::spectrum::BANDS]),
-                        output_latency_ms: f32::from_le_bytes(u32_at(buf, 95 + crate::spectrum::BANDS).to_le_bytes()),
-                        transport: buf[99 + crate::spectrum::BANDS],
-                        output: {
-                            let at = 100 + crate::spectrum::BANDS;
-                            let n = buf[at] as usize;
-                            String::from_utf8_lossy(buf.get(at + 1..at + 1 + n).unwrap_or(&[])).into_owned()
-                        },
-                    },
-                })
+                Ok(Message::Group { session, devices })
             }
             KIND_SET_CHANNEL => {
                 let c = *buf.get(8).ok_or(DecodeError::TooShort)?;
@@ -678,6 +728,16 @@ mod tests {
             Message::SysBoost { session: 7, on: true },
             Message::SysBoost { session: 7, on: false },
             Message::Layout { session: 7, version: 42, json: r#"{"pos":{"客厅":{"x":0.5,"y":0.25}}}"#.into() },
+            Message::Group {
+                session: 7,
+                devices: vec![
+                    GroupDevice {
+                        name: "kitchen-ipad 厨房".into(),
+                        report: Report { drift_ppm: -3.0, state: 3, output: "iPad speakers".into(), ..Default::default() },
+                    },
+                    GroupDevice { name: "studio-mac".into(), report: Report::default() },
+                ],
+            },
             Message::PairRequest { nonce: u64::MAX - 3, name: "客厅 pc".into(), spake: vec![9; 33] },
             Message::PairResponse { nonce: 5, spake: vec![1; 33], confirm: [7; 32] },
             Message::PairReject { nonce: 5, reason: REJECT_RATE_LIMIT },

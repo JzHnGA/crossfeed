@@ -44,7 +44,12 @@
   let status = $derived(live.status);
   let views: DeviceView[] = $derived(
     isLive
-      ? (status?.devices ?? []).map((d, i) => fromLive(d, i, status!, t("live.thisDevice")))
+      ? [
+          ...(status?.devices ?? []).map((d, i) => fromLive(d, i, status!, t("live.thisDevice"))),
+          // The rest of the group, relayed by the sender: shown with live
+          // data (state, sync error, spectrum), not controllable from here.
+          ...(status?.peers ?? []).map((d, i) => fromLive(d, ((status?.devices.length) ?? 0) + i, status!, t("live.thisDevice"))),
+        ]
       : simDevices.map(fromSim),
   );
   let selectedKey = $derived(isLive ? live.selected : session.selected !== null ? String(session.selected) : null);
@@ -61,12 +66,14 @@
   /** Diagnostics rows: the sender's own speakers first, then receivers. */
   let diagViews = $derived(localView ? [localView, ...views] : views);
   /** Session devices this screen has no live data for (from the shared
-   * roster): the sender's outputs and the other receivers, drawn read-only
-   * on a receiver's stage. */
+   * roster): drawn read-only on a receiver's stage. The sender itself is
+   * never a ghost — the sender node stands for it — and neither is any
+   * device whose live data the sender relays. */
   let ghostNames = $derived.by(() => {
     if (!isLive || !status || status.role !== "receiver") return [] as string[];
     const mine = new Set(status.devices.map((d) => d.name));
-    return sessionRoster().filter((n) => !mine.has(n));
+    const withData = new Set([...(status.peers ?? []).map((d) => d.name), status.senderName ?? ""]);
+    return sessionRoster().filter((n) => !mine.has(n) && !withData.has(n));
   });
 
   // ── Room: channel per device from its position, applied by the sender ──

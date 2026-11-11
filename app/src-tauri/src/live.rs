@@ -152,6 +152,11 @@ pub struct LiveStatus {
     pub source_spectrum: Option<Vec<u8>>,
     /// Receivers (sender view) or this device (receiver view).
     pub devices: Vec<LiveDevice>,
+    /// Receiver view only: the other devices' live state, relayed by the
+    /// sender (`Message::Group`) so every screen shows the whole group.
+    /// Kept out of `devices` on purpose: they are not controllable from
+    /// here, and the restore loop must not push saved levels at them.
+    pub peers: Vec<LiveDevice>,
     /// Shared room layout (JSON) and its version; 0 = none yet.
     pub layout: Option<String>,
     pub layout_version: u32,
@@ -391,6 +396,29 @@ fn from_stats(id: &str, name: &str, kind: &'static str, s: &ReceiverStats) -> Li
     }
 }
 
+/// A device row built from a relayed report (sender's peers, or the group
+/// digest a receiver gets): live data, but this screen cannot control it.
+fn live_device_from_report(id: String, name: String, r: &crossfeed_core::packet::Report) -> LiveDevice {
+    let mut d = LiveDevice { id, name, kind: "remote", state: report_state(r.state), volume: r.volume, muted: r.muted, ..Default::default() };
+    d.sync_error_us = r.sync_error_us as f64;
+    d.drift_ppm = r.drift_ppm as f64;
+    d.buffer_ms = r.buffer_ms as f64;
+    d.clock_jitter_us = r.clock_jitter_us as f64;
+    d.rtt_ms = r.rtt_min_us as f64 / 1e3;
+    d.offset_ms = r.user_offset_ms as f64;
+    d.recovered = r.recovered;
+    d.gaps = r.abandoned;
+    d.late_packets = r.late_packets;
+    d.missing_frames = r.missing_frames;
+    d.resyncs = r.resyncs as u64;
+    d.spectrum = r.spectrum.to_vec();
+    d.channel = r.channel as u8;
+    d.output = r.output.clone();
+    d.transport = crossfeed_audio::Transport::from_u8(r.transport).label();
+    d.output_latency_ms = r.output_latency_ms as f64;
+    d
+}
+
 impl Actor {
     fn run(mut self, rx: mpsc::Receiver<Cmd>) {
         let mut last_sample = Instant::now();
@@ -517,11 +545,17 @@ impl Actor {
                         }
                         Spectra { source: Some(handle.source_spectrum().to_vec()), devices }
                     }
-                    Session::Receiver { handle, extras, .. } => Spectra {
-                        source: None,
-                        devices: std::iter::once(SpectrumFrame { id: "self".into(), bands: handle.spectrum().to_vec(), muted: handle.volume().1 })
+                    Session::Receiver { handle, extras, .. } => {
+                        let mut devices: Vec<SpectrumFrame> = std::iter::once(SpectrumFrame { id: "self".into(), bands: handle.spectrum().to_vec(), muted: handle.volume().1 })
                             .chain(extras.iter().map(|e| SpectrumFrame { id: e.id.clone(), bands: e.handle.spectrum().to_vec(), muted: e.handle.volume().1 }))
-                            .collect(),
+                            .collect();
+                        // The rest of the group, relayed by the sender.
+                        devices.extend(handle.group().into_iter().map(|g| SpectrumFrame {
+                            id: format!("peer:{}", g.name),
+                            bands: g.report.spectrum.to_vec(),
+                            muted: g.report.muted,
+                        }));
+                        Spectra { source: None, devices }
                     },
                 };
                 let _ = reply.send(s);
@@ -707,10 +741,11 @@ impl Actor {
         Ok(())
     }
 
-    /// (sender's own speakers, receivers / this receiver).
-    fn devices_now(&self) -> (Option<LiveDevice>, Vec<LiveDevice>) {
+    /// (sender's own speakers, receivers / this receiver, the group's other
+    /// devices as relayed by the sender — receiver role only).
+    fn devices_now(&self) -> (Option<LiveDevice>, Vec<LiveDevice>, Vec<LiveDevice>) {
         match &self.session {
-            Session::Idle => (None, Vec::new()),
+            Session::Idle => (None, Vec::new(), Vec::new()),
             Session::Sender { handle, local_offset_ms, .. } => {
                 let local = handle.local_stats().map(|s| {
                     let mut d = from_stats("local", &handle.name, "local", &s);
@@ -730,31 +765,14 @@ impl Actor {
                     // A loopback peer is this computer's own extra output
                     // (see Cmd::AddOutput), not a remote receiver.
                     let kind: &'static str = if p.addr.ip().is_loopback() { "extra" } else { "remote" };
-                    let mut d = LiveDevice { id: p.addr.to_string(), name: p.name.clone(), kind, state: "waitingClock", volume: 1.0, ..Default::default() };
-                    if let Some(r) = p.report {
-                        d.state = report_state(r.state);
-                        d.sync_error_us = r.sync_error_us as f64;
-                        d.drift_ppm = r.drift_ppm as f64;
-                        d.buffer_ms = r.buffer_ms as f64;
-                        d.clock_jitter_us = r.clock_jitter_us as f64;
-                        d.rtt_ms = r.rtt_min_us as f64 / 1e3;
-                        d.offset_ms = r.user_offset_ms as f64;
-                        d.recovered = r.recovered;
-                        d.gaps = r.abandoned;
-                        d.late_packets = r.late_packets;
-                        d.missing_frames = r.missing_frames;
-                        d.resyncs = r.resyncs as u64;
-                        d.volume = r.volume;
-                        d.muted = r.muted;
-                        d.spectrum = r.spectrum.to_vec();
-                        d.channel = r.channel as u8;
-                        d.output = r.output.clone();
-                        d.transport = crossfeed_audio::Transport::from_u8(r.transport).label();
-                        d.output_latency_ms = r.output_latency_ms as f64;
-                    }
+                    let mut d = match &p.report {
+                        Some(r) => live_device_from_report(p.addr.to_string(), p.name.clone(), r),
+                        None => LiveDevice { id: p.addr.to_string(), name: p.name.clone(), kind, state: "waitingClock", volume: 1.0, ..Default::default() },
+                    };
+                    d.kind = kind;
                     v.push(d);
                 }
-                (local, v)
+                (local, v, Vec::new())
             }
             Session::Receiver { handle, extras, .. } => {
                 let one = |id: &str, name: &str, kind: &'static str, h: &ReceiverHandle| {
@@ -783,7 +801,12 @@ impl Actor {
                     }
                     v.push(d);
                 }
-                (None, v)
+                let peers = handle
+                    .group()
+                    .into_iter()
+                    .map(|g| live_device_from_report(format!("peer:{}", g.name), g.name, &g.report))
+                    .collect();
+                (None, v, peers)
             }
         }
     }
@@ -823,7 +846,7 @@ impl Actor {
             }
         }
         let t = self.started.elapsed().as_secs_f64();
-        let (local, mut devices) = self.devices_now();
+        let (local, mut devices, _peers) = self.devices_now();
         devices.extend(local);
         self.history.retain(|id, _| devices.iter().any(|d| &d.id == id));
         for d in devices {
@@ -839,7 +862,7 @@ impl Actor {
 
     fn status(&mut self) -> LiveStatus {
         let t = self.started.elapsed().as_secs_f64();
-        let (mut local, mut devices) = self.devices_now();
+        let (mut local, mut devices, peers) = self.devices_now();
         for d in devices.iter_mut().chain(local.iter_mut()) {
             if let Some(h) = self.history.get(&d.id) {
                 // Per-callback estimates over Wi-Fi with noisy driver
@@ -859,7 +882,7 @@ impl Actor {
                 d.series = smooth;
             }
         }
-        let mut s = LiveStatus { name: device_name(), uptime_s: t, devices, local, ..Default::default() };
+        let mut s = LiveStatus { name: device_name(), uptime_s: t, devices, peers, local, ..Default::default() };
         match &self.session {
             Session::Idle => s.role = "idle",
             Session::Sender { handle, capture, .. } => {
