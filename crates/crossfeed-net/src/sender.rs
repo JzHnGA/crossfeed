@@ -219,7 +219,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                     };
                     if !devices.is_empty() {
                         Message::Group { session, devices }.encode(&mut out);
-                        let mut peers = shared.peers.lock().unwrap();
+                        let peers = shared.peers.lock().unwrap();
                         for (addr, p) in peers.iter().filter(|(_, p)| p.subscribed) {
                             p.sealer.seal(&out, &mut sealed);
                             let _ = socket.send_to(&sealed, *addr);
@@ -612,10 +612,9 @@ impl SenderHandle {
         const LATENCY_FLOOR_HOLD: Duration = Duration::from_secs(3);
         let mut m = self.latency_floor.lock().unwrap();
         let e = m.entry(key.to_string()).or_insert((ms, Instant::now()));
-        if ms < e.0 {
-            e.0 = ms;
-            e.1 = Instant::now();
-        } else if e.1.elapsed() >= LATENCY_FLOOR_HOLD {
+        // Follow drops instantly, rise only after a hold: one jittery report
+        // (a Bluetooth buffer position) must not move the shared delay.
+        if ms < e.0 || e.1.elapsed() >= LATENCY_FLOOR_HOLD {
             e.0 = ms;
             e.1 = Instant::now();
         }
@@ -789,6 +788,15 @@ impl SenderHandle {
         const CLICKS: usize = 6;
         const LEAD_NS: i64 = 300_000_000;
 
+        // A device that just joined may not have raised the shared delay
+        // yet (auto delay ticks, and its first measurement would be
+        // scheduled against a delay too small for its real latency,
+        // starving its buffer mid-train). Refresh it from the latest
+        // reports before scheduling anything.
+        if self.auto_delay() {
+            self.adapt_delay();
+        }
+
         // Remember current volumes (and offsets) to restore afterwards.
         let local_vol = self.local_volume();
         let peer_vols: Vec<(SocketAddr, Option<(f32, bool)>)> = self
@@ -893,9 +901,15 @@ impl SenderHandle {
         let mut results = Vec::new();
         for dev in devices {
             // Unmute only this device (everything else stays silent).
+            // Sent twice: each is a single UDP datagram, and a lost one
+            // would leave the device silent for its whole measurement.
             match dev.addr {
-                None => self.set_local_volume(1.0, false),
+                None => {
+                    self.set_local_volume(1.0, false);
+                    self.set_local_volume(1.0, false);
+                }
                 Some(a) => {
+                    let _ = self.set_peer_volume(a, 1.0, false);
                     let _ = self.set_peer_volume(a, 1.0, false);
                 }
             }
