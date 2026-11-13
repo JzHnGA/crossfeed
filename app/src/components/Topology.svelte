@@ -328,6 +328,7 @@
         <span class="info">
           <span class="name mono">{d.name}</span>
           <span class="meta">
+            {#if d.output}<span class="out" title={d.output}>{d.output}</span>{/if}
             <span class="chip">{d.link}</span>
             <span class="state">{stateText(d)}</span>
           </span>
@@ -531,7 +532,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .meta { display: flex; gap: var(--ef-space-2); align-items: center; font-size: var(--ef-fs-caption); color: var(--text-muted); }
+  .meta { display: flex; gap: var(--ef-space-2); align-items: center; font-size: var(--ef-fs-caption); color: var(--text-muted); flex-wrap: wrap; }
+  /* The output device disambiguates same-name devices (e.g. a receiver on
+     the same machine as the sender) */
+  .out { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
   .chip {
     padding: 0 6px;
     border: 1px solid var(--line-strong);

@@ -25,6 +25,8 @@ export interface DeviceView {
   /** Live: what the device is playing (24 bands, 0–255). */
   spectrum: number[] | null;
   muted: boolean;
+  /** Live: the output device it plays on; disambiguates same-name devices. */
+  output: string | null;
 }
 
 export function fromSim(d: SimDevice): DeviceView {
@@ -45,6 +47,7 @@ export function fromSim(d: SimDevice): DeviceView {
     note: "",
     spectrum: null,
     muted: false,
+    output: null,
   };
 }
 
@@ -70,5 +73,6 @@ export function fromLive(d: LiveDevice, i: number, s: LiveStatus, thisDevice: st
     note: `${d.recovered} recovered · ${d.gaps} gaps · ${d.latePackets} late`,
     spectrum: d.spectrum,
     muted: d.muted,
+    output: d.output || null,
   };
 }
