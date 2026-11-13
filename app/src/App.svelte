@@ -5,6 +5,7 @@
   import { t, crumb, i18n, setLocale } from "./lib/i18n.svelte";
   import { appInfo, type AppInfo } from "./lib/api";
   import { session } from "./lib/session.svelte";
+  import { startRiso } from "./lib/riso.svelte";
 
   type Screen = "session" | "calibration";
   type Theme = "system" | "dark" | "light";
@@ -24,9 +25,11 @@
     localStorage.setItem("crossfeed.theme", theme);
   });
 
-  onMount(async () => {
+  onMount(() => {
     setLocale(i18n.locale);
-    info = await appInfo().catch(() => null);
+    appInfo().then((i) => (info = i)).catch(() => {});
+    // The RISO ground breathes with the room's audio level.
+    return startRiso();
   });
 
   const tabs: { id: Screen; key: "nav.session" | "nav.calibration"; locked?: boolean }[] = [
