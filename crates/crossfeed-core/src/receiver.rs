@@ -44,6 +44,19 @@ pub struct ReceiverConfig {
     pub crossfade_ns: i64,
     /// Fade-in after a start or re-seek.
     pub fade_in_ns: i64,
+    /// Adaptive network headroom: a hole this long while playing triggers
+    /// one crossfaded re-buffer that adds the hole plus
+    /// `rebuffer_margin_ns` to the effective delay (up to `adaptive_cap_ns`),
+    /// so a jittery link stutters once instead of on every burst.
+    pub rebuffer_hole_ns: i64,
+    pub rebuffer_margin_ns: i64,
+    pub adaptive_cap_ns: i64,
+    /// At most one re-buffer per this long.
+    pub rebuffer_cooldown_ns: i64,
+    /// After a clean spell this long, give the headroom back in
+    /// `adaptive_decay_step_ns` chunks (each chunk is one small crossfade).
+    pub adaptive_decay_after_ns: i64,
+    pub adaptive_decay_step_ns: i64,
 }
 
 impl ReceiverConfig {
@@ -62,6 +75,12 @@ impl ReceiverConfig {
             resync_threshold_ns: 2_000_000,
             crossfade_ns: 8_000_000,
             fade_in_ns: 10_000_000,
+            rebuffer_hole_ns: 30_000_000,
+            rebuffer_margin_ns: 50_000_000,
+            adaptive_cap_ns: 300_000_000,
+            rebuffer_cooldown_ns: 30_000_000_000,
+            adaptive_decay_after_ns: 60_000_000_000,
+            adaptive_decay_step_ns: 50_000_000,
         }
     }
 }
@@ -96,6 +115,8 @@ pub struct ReceiverStats {
     pub dropped_packets: u64,
     pub missing_frames: u64,
     pub resyncs: u64,
+    /// Adaptive network headroom currently added to the shared delay (ms).
+    pub adaptive_delay_ms: f64,
     pub clock: ClockStats,
 }
 
@@ -111,6 +132,7 @@ impl Default for ReceiverStats {
             dropped_packets: 0,
             missing_frames: 0,
             resyncs: 0,
+            adaptive_delay_ms: 0.0,
             clock: ClockStats::default(),
         }
     }
@@ -212,6 +234,23 @@ pub struct Scheduler {
     xfade_scratch: Vec<f32>,
     stats: ReceiverStats,
     frame_scratch: Vec<f32>,
+    /// Last good frame, replayed over holes (PLC) so short loss sounds like
+    /// a held note instead of a dropout. `plc_gain` is the current hold /
+    /// fade level: it fades the hold out over long holes and ramps back
+    /// over 3 ms when audio returns.
+    plc_frame: Vec<f32>,
+    plc_gain: f32,
+    /// Consecutive missing frames in the current hole.
+    hole_run: u64,
+    /// Length of the hole that just ended (frames), awaiting the re-buffer
+    /// decision.
+    last_hole_frames: u64,
+    /// Adaptive network headroom (ns) added to the shared delay.
+    adaptive_delay_ns: i64,
+    /// Output frame index of the last re-buffer re-seek.
+    last_rebuffer: i64,
+    /// Output frame index of the last callback that saw missing frames.
+    last_missing: i64,
 }
 
 impl Scheduler {
@@ -229,6 +268,13 @@ impl Scheduler {
             interp: SincInterpolator::for_step(step),
             frame_scratch: vec![0.0; cfg.channels],
             xfade_scratch: vec![0.0; cfg.channels],
+            plc_frame: vec![0.0; cfg.channels],
+            plc_gain: 1.0,
+            hole_run: 0,
+            last_hole_frames: 0,
+            adaptive_delay_ns: 0,
+            last_rebuffer: i64::MIN,
+            last_missing: i64::MIN,
             xfade: None,
             cfg,
             session: None,
@@ -267,6 +313,8 @@ impl Scheduler {
         self.interp = SincInterpolator::for_step(self.cfg.stream_rate as f64 / output_rate as f64);
         self.frames_rendered = 0;
         self.pos = None;
+        self.hole_run = 0;
+        self.last_hole_frames = 0;
     }
 
     fn reset_stream(&mut self) {
@@ -274,6 +322,8 @@ impl Scheduler {
         self.jb.clear();
         self.pos = None;
         self.xfade = None;
+        self.hole_run = 0;
+        self.last_hole_frames = 0;
     }
 
     /// `samples` are interleaved, `p.frames * p.channels` long.
@@ -342,7 +392,7 @@ impl Scheduler {
             return;
         };
 
-        let delay = (self.cfg.target_delay_ns + self.cfg.user_offset_ns) as f64;
+        let delay = (self.cfg.target_delay_ns + self.cfg.user_offset_ns + self.adaptive_delay_ns) as f64;
         let target = |t_local: f64| -> f64 {
             let remote = clock.local_to_remote(t_local).unwrap();
             stream_line.inverse(remote - delay)
@@ -407,6 +457,32 @@ impl Scheduler {
         for frame in out.chunks_exact_mut(ch) {
             if !interp.interpolate(pos, scratch, |k| jb.frame(k)) {
                 missing += 1;
+                // PLC: hold the last good frame — a partial sinc sum is
+                // quieter and noisier than the music it replaces. Long
+                // holes fade out so the hold never becomes a stuck DC.
+                self.hole_run += 1;
+                let fade_start = (0.01 * self.cfg.output_rate as f64) as u64;
+                let fade_len = (0.03 * self.cfg.output_rate as f64) as u64;
+                let over = self.hole_run.saturating_sub(fade_start) as f32 / fade_len.max(1) as f32;
+                let fade = (1.0 - over).max(0.0);
+                self.plc_gain = fade;
+                for (s, h) in scratch.iter_mut().zip(self.plc_frame.iter()) {
+                    *s = *h * fade;
+                }
+            } else {
+                if self.hole_run > 0 {
+                    self.last_hole_frames = self.hole_run;
+                }
+                self.hole_run = 0;
+                self.plc_frame.copy_from_slice(scratch);
+                // Ramp back over ~3 ms after a faded hole, so the return
+                // of the real audio is not a step.
+                if self.plc_gain < 1.0 {
+                    for s in scratch.iter_mut() {
+                        *s *= self.plc_gain;
+                    }
+                    self.plc_gain = (self.plc_gain + 1.0 / 144.0).min(1.0);
+                }
             }
             if let Some((old, left)) = self.xfade.as_mut() {
                 // Equal-power crossfade: old position out, new position in.
@@ -434,10 +510,39 @@ impl Scheduler {
         }
         self.pos = Some(pos);
 
+        // Adaptive headroom: once a hole ends, if it was long enough to
+        // hear, add its length plus a margin to the effective delay — the
+        // next callback's schedule target moves back past the resync
+        // threshold and the ordinary crossfade re-seek fires by itself, so
+        // a jittery link stutters once instead of on every burst. The
+        // headroom is given back slowly after a long clean spell.
+        let out_rate = self.cfg.output_rate as f64;
+        let frames_ns = |f: i64| (f as f64 * 1_000_000_000.0 / out_rate) as i64;
+        if missing > 0 {
+            self.last_missing = self.frames_rendered;
+        } else if self.last_hole_frames > 0 {
+            let hole_ns = frames_ns(self.last_hole_frames as i64);
+            self.last_hole_frames = 0;
+            let cooldown_over = frames_ns(self.frames_rendered.saturating_sub(self.last_rebuffer)) > self.cfg.rebuffer_cooldown_ns;
+            if hole_ns >= self.cfg.rebuffer_hole_ns && cooldown_over && self.adaptive_delay_ns < self.cfg.adaptive_cap_ns {
+                self.adaptive_delay_ns = (self.adaptive_delay_ns + hole_ns + self.cfg.rebuffer_margin_ns).min(self.cfg.adaptive_cap_ns);
+                self.last_rebuffer = self.frames_rendered;
+            }
+        }
+        if missing == 0 && self.adaptive_delay_ns > 0 {
+            let clean_ns = frames_ns(self.frames_rendered.saturating_sub(self.last_missing));
+            let since_seek_ns = frames_ns(self.frames_rendered.saturating_sub(self.last_rebuffer));
+            if clean_ns > self.cfg.adaptive_decay_after_ns && since_seek_ns > self.cfg.adaptive_decay_after_ns {
+                self.adaptive_delay_ns = (self.adaptive_delay_ns - self.cfg.adaptive_decay_step_ns).max(0);
+                self.last_rebuffer = self.frames_rendered;
+            }
+        }
+
         self.stats.sync_error_us = err / rate * 1e6;
         self.stats.correction_ppm = delta / ff_step * 1e6;
         self.stats.buffer_ms = (end - pos) / rate * 1e3;
         self.stats.missing_frames += missing;
+        self.stats.adaptive_delay_ms = self.adaptive_delay_ns as f64 / 1e6;
         self.stats.state = if missing > 0 { SyncState::Underrun } else { SyncState::Locked };
     }
 }
@@ -458,33 +563,44 @@ mod tests {
         ns: i64,
         next_sample: u64,
         no_clock: bool,
+        /// False = the network stopped delivering (a loss burst).
+        deliver: bool,
     }
 
     impl Live {
         fn new() -> Self {
             let mut cfg = ReceiverConfig::new(RATE, 2, RATE);
             cfg.target_delay_ns = 100_000_000;
-            Self { sched: Scheduler::new(cfg), ns: 10_000_000_000, next_sample: 0, no_clock: false }
+            Self { sched: Scheduler::new(cfg), ns: 10_000_000_000, next_sample: 0, no_clock: false, deliver: true }
         }
 
         /// One 5 ms tick of a live sender: emit a packet captured now, then
-        /// render the 5 ms that just passed.
-        fn tick(&mut self) -> ReceiverStats {
-            let p = PacketHeader {
-                session: 1,
-                first_sample: self.next_sample,
-                pts_ns: self.ns,
-                sample_rate: RATE,
-                channels: 2,
-                frames: FRAMES as u16,
-            };
-            self.sched.on_audio(&p, &[0.5; FRAMES * 2]);
+        /// render the 5 ms that just passed. Returns the stats and the
+        /// rendered audio (the test signal is a constant 0.5, so a held or
+        /// faded frame is easy to tell from silence).
+        fn tick2(&mut self) -> (ReceiverStats, [f32; FRAMES * 2]) {
+            let first = self.next_sample;
             self.next_sample += FRAMES as u64;
+            if self.deliver {
+                let p = PacketHeader {
+                    session: 1,
+                    first_sample: first,
+                    pts_ns: self.ns,
+                    sample_rate: RATE,
+                    channels: 2,
+                    frames: FRAMES as u16,
+                };
+                self.sched.on_audio(&p, &[0.5; FRAMES * 2]);
+            }
             let map = if self.no_clock { ClockMap::default() } else { ClockMap::identity() };
             let mut out = [0.0f32; FRAMES * 2];
             self.sched.render(&mut out, self.ns, &map);
             self.ns += 5_000_000;
-            self.sched.stats()
+            (self.sched.stats(), out)
+        }
+
+        fn tick(&mut self) -> ReceiverStats {
+            self.tick2().0
         }
 
         fn run(&mut self, ticks: usize) -> ReceiverStats {
@@ -566,5 +682,92 @@ mod tests {
         let s = live.run(3);
         assert_eq!(s.state, SyncState::Buffering, "startup waits: {s:?}");
         assert_eq!(s.resyncs, 0, "waiting is not a re-seek: {s:?}");
+    }
+
+    /// PLC: a mid-buffer hole holds the last frame (constant 0.5 test
+    /// signal), then fades out instead of holding a stuck DC note, and
+    /// ramps back when audio returns.
+    #[test]
+    fn plc_holds_then_fades_over_holes() {
+        let mut live = Live::new();
+        live.run(400); // settle, read head ~100 ms behind the live edge
+
+        // A 50 ms hole at the live edge; the read head reaches it ~50 ms
+        // later, once later frames have arrived — a mid-buffer hole, which
+        // is what PLC is for (a hole at the live edge is a Buffering wait).
+        live.deliver = false;
+        live.run(10);
+        live.deliver = true;
+        let missing_before = live.sched.stats().missing_frames;
+        live.run(10); // read head reaches the hole
+        // PLC holds the last frame for the first ~10 ms of the hole.
+        let mut saw_missing = 0;
+        for _ in 0..3 {
+            let (s, out) = live.tick2();
+            if s.missing_frames > missing_before {
+                saw_missing += 1;
+            }
+            assert!(out.iter().all(|v| v.abs() > 0.1), "PLC holds the last frame: {out:?}");
+        }
+        assert!(saw_missing > 0, "the hole must actually be hit");
+        // Faded to silence by ~40 ms into the hole (10 ms hold + 30 ms fade).
+        let mut last = [0.0f32; FRAMES * 2];
+        for _ in 0..6 {
+            let (_, out) = live.tick2();
+            last = out;
+        }
+        assert!(last.iter().all(|v| v.abs() < 0.01), "long hole fades out: {last:?}");
+        // Audio returns (with the ramp) and the session re-locks.
+        let s = live.run(200);
+        assert_eq!(s.state, SyncState::Locked, "recovered: {s:?}");
+    }
+
+    /// A burst that forces missing frames triggers one crossfaded re-buffer
+    /// that adds adaptive headroom; an identical second burst is absorbed
+    /// with zero new missing frames.
+    #[test]
+    fn adaptive_headroom_absorbs_second_burst() {
+        let mut live = Live::new();
+        live.run(400); // settle
+
+        // First burst: 200 ms without delivery.
+        live.deliver = false;
+        live.run(40);
+        live.deliver = true;
+        let s = live.run(200); // recover
+        assert_eq!(s.state, SyncState::Locked, "recovered: {s:?}");
+        assert!(s.resyncs > 0, "the burst cost one re-seek: {s:?}");
+        assert!(s.adaptive_delay_ms > 100.0, "headroom added: {s:?}");
+        let missing_after_first = s.missing_frames;
+
+        // Second, identical burst: fully absorbed by the headroom.
+        live.deliver = false;
+        let s2 = live.run(40);
+        live.deliver = true;
+        assert_eq!(s2.missing_frames, missing_after_first, "no new missing frames: {s2:?}");
+        let s3 = live.run(200);
+        assert_eq!(s3.state, SyncState::Locked, "still locked: {s3:?}");
+    }
+
+    /// The headroom is given back in decay steps after a long clean spell.
+    #[test]
+    fn adaptive_headroom_decays_after_clean_spell() {
+        let mut live = Live::new();
+        // Shorten the clean spell and the cooldown so the test stays fast.
+        live.sched.cfg.adaptive_decay_after_ns = 2_000_000_000;
+        live.sched.cfg.rebuffer_cooldown_ns = 2_000_000_000;
+        live.run(400);
+
+        live.deliver = false;
+        live.run(40); // burst → headroom
+        live.deliver = true;
+        let s = live.run(200);
+        let added = s.adaptive_delay_ms;
+        assert!(added > 0.0, "headroom added: {s:?}");
+
+        // Clean for > 2 s: one decay step of 50 ms.
+        let s = live.run(500); // 2.5 s
+        assert!(s.adaptive_delay_ms < added, "headroom decays: {s:?}");
+        assert!((added - s.adaptive_delay_ms - 50.0).abs() < 1.0, "one 50 ms step: {s:?}");
     }
 }
