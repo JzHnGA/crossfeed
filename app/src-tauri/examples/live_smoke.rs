@@ -7,7 +7,7 @@ use crossfeed_app_lib::live::{LiveService, ReceiveRequest, SendRequest};
 fn main() {
     let tx = LiveService::new();
     let rx = LiveService::new();
-    tx.start_sender(SendRequest { source: "tone".into(), delay_ms: 200.0, local_offset_ms: 0.0, mute: true, local_volume: 1.0 }).expect("sender");
+    tx.start_sender(SendRequest { source: "tone".into(), delay_ms: 200.0, local_offset_ms: 0.0, mute: true, local_volume: 1.0, code: None }).expect("sender");
     let st = tx.status();
     println!("sender: role={} code={:?} port={:?} source={:?}", st.role, st.code, st.port, st.source);
     let addr = format!("127.0.0.1:{}", st.port.unwrap());
