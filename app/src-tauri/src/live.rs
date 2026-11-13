@@ -123,6 +123,25 @@ pub struct CalibrationResult {
     pub spread_ms: f64,
 }
 
+/// Real-time trim servo status (sender side).
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServoStatus {
+    pub enabled: bool,
+    pub last_round_ago_s: Option<f64>,
+    pub devices: Vec<ServoDeviceStatus>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ServoDeviceStatus {
+    pub name: String,
+    pub residual_ms: f64,
+    pub spread_ms: f64,
+    pub trim_ms: f64,
+}
+
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveStatus {
@@ -148,6 +167,9 @@ pub struct LiveStatus {
     /// Sender: capture stream died or the default output left the cable
     /// (Windows). `None` when capture is healthy.
     pub capture_error: Option<String>,
+    /// Sender only: real-time trim servo status (enabled, last round,
+    /// per-device residuals/trims). `None` when the session is not a sender.
+    pub servo: Option<ServoStatus>,
     /// Sender only: this machine's own in-sync speakers.
     pub local: Option<LiveDevice>,
     /// Sender only: spectrum of the captured source.
@@ -200,6 +222,8 @@ enum Cmd {
     Spectra(Reply<Spectra>),
     Output(String, Option<String>, Reply<Result<(), String>>),
     AutoDelay(bool, Reply<Result<(), String>>),
+    /// Enable/disable the real-time trim servo.
+    Servo(bool, Reply<Result<(), String>>),
     /// Microphone to listen with (`None` = the default input).
     Calibrate(Option<String>, Reply<Result<Vec<CalibrationResult>, String>>),
     /// Re-measure with current offsets: `measured_delay_ms` is the residual.
@@ -264,6 +288,9 @@ impl LiveService {
     }
     pub fn set_auto_delay(&self, on: bool) -> Result<(), String> {
         self.call(|t| Cmd::AutoDelay(on, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn set_servo(&self, on: bool) -> Result<(), String> {
+        self.call(|t| Cmd::Servo(on, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn spectra(&self) -> Spectra {
         self.call(Cmd::Spectra).unwrap_or_default()
@@ -548,6 +575,16 @@ impl Actor {
                         Ok(())
                     }
                     _ => Err("only the sender sets the shared latency".into()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Servo(on, reply) => {
+                let r = match &self.session {
+                    Session::Sender { handle, .. } => {
+                        handle.set_servo(on);
+                        Ok(())
+                    }
+                    _ => Err("the servo runs on the sender".into()),
                 };
                 let _ = reply.send(r);
             }
@@ -931,6 +968,22 @@ impl Actor {
                 s.capture_peak_db = self.peak.map(|p| 20.0 * (p.max(1e-6) as f64).log10());
                 s.capture_error = capture.last_error();
                 s.source_spectrum = Some(handle.source_spectrum().to_vec());
+                let st = handle.servo_status();
+                s.servo = Some(ServoStatus {
+                    enabled: st.enabled,
+                    last_round_ago_s: st.last_round_ago_s,
+                    devices: st
+                        .devices
+                        .into_iter()
+                        .map(|d| ServoDeviceStatus {
+                            name: d.name,
+                            residual_ms: d.residual_ms,
+                            spread_ms: d.spread_ms,
+                            trim_ms: d.trim_ms,
+                        })
+                        .collect(),
+                    error: st.error,
+                });
                 let (v, json) = handle.layout();
                 (s.layout_version, s.layout) = (v, (v > 0).then_some(json));
             }

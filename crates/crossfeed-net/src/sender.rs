@@ -91,11 +91,59 @@ struct Shared {
     channels: u8,
     /// Spectrum of the captured source.
     source: Mutex<Analyzer>,
-    /// During calibration, the audio thread reads clicks from here instead of
-    /// the capture channel.
-    calibration_source: Mutex<Option<CaptureRx>>,
+    /// During calibration the source REPLACES the capture feed; the servo
+    /// uses additive mode, mixing quiet clicks into the music.
+    calibration_source: Mutex<Option<(CaptureRx, bool)>>,
+    /// This machine's own in-sync speakers: scheduler control. Volume and
+    /// playback live on the handle; the servo thread needs this side too.
+    local_net: Option<Arc<Mutex<NetSide>>>,
+    /// Manual trim of this machine's own speakers (ms→ns); shared so the
+    /// servo thread can nudge it.
+    local_offset_ns: Arc<AtomicI64>,
+    /// Real-time trim servo: quiet periodic clicks measure each device's
+    /// residual and nudge offsets. See `servo_loop`.
+    servo: ServoShared,
     /// Shared room layout `(version, JSON)`; version 0 = none set yet.
     layout: Mutex<(u32, String)>,
+}
+
+/// State shared between the servo toggle, the worker thread and the UI.
+#[derive(Default)]
+pub struct ServoShared {
+    enabled: AtomicBool,
+    state: Mutex<ServoState>,
+}
+
+#[derive(Default)]
+struct ServoState {
+    last_round: Option<Instant>,
+    /// Per device: name, last residual (ms), that round's click spread (ms),
+    /// accumulated servo trim (ms).
+    devices: Vec<ServoDevice>,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+struct ServoDevice {
+    name: String,
+    residual_ms: f64,
+    spread_ms: f64,
+    trim_ms: f64,
+}
+
+pub struct ServoDeviceStatus {
+    pub name: String,
+    pub residual_ms: f64,
+    pub spread_ms: f64,
+    pub trim_ms: f64,
+}
+
+pub struct ServoStatus {
+    pub enabled: bool,
+    /// Seconds since the last servo round (None = none yet).
+    pub last_round_ago_s: Option<f64>,
+    pub devices: Vec<ServoDeviceStatus>,
+    pub error: Option<String>,
 }
 
 /// Seal and send the current layout to every subscribed receiver.
@@ -112,15 +160,15 @@ fn broadcast_layout(shared: &Shared, socket: &UdpSocket, peers: &mut HashMap<Soc
     }
 }
 
-/// This machine's own in-sync speakers: scheduler control, output, level.
-type Local = (Arc<Mutex<NetSide>>, Mutex<Playback>, Arc<Level>);
+/// This machine's own in-sync speakers: output and level. The scheduler
+/// control lives in `Shared.local_net` so the servo thread can reach it.
+type Local = (Mutex<Playback>, Arc<Level>);
 
 pub struct SenderHandle {
     shared: Arc<Shared>,
     socket: UdpSocket,
     threads: Vec<JoinHandle<()>>,
     local: Option<Local>,
-    local_offset_ns: AtomicI64,
     /// Shared delay the user asked for; auto mode may raise it.
     base_delay_ns: AtomicI64,
     auto_delay: AtomicBool,
@@ -158,6 +206,23 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     let session = crate::secure::random_u64() as u32;
     let rate = capture.sample_rate;
     let channels = capture.channels as u8;
+
+    // Local playback (same scheduler, identity clock) must exist before
+    // `Shared`: the scheduler control moves into it for the servo thread.
+    let (local_net, local) = match &opts.local_output {
+        None => (None, None),
+        Some(dev) => {
+            let mut cfg = ReceiverConfig::new(rate, channels as usize, 48_000);
+            cfg.target_delay_ns = opts.target_delay_ns;
+            cfg.user_offset_ns = opts.local_offset_ns;
+            let (net, audio) = rt::split(cfg, true);
+            let (lvl, writer) = level(48_000, opts.local_volume, false, opts.local_gain);
+            let playback = Playback::start(dev.clone(), Route::Stereo, audio, writer, false)?;
+            let net = Arc::new(Mutex::new(net));
+            (Some(net.clone()), Some((Mutex::new(playback), lvl)))
+        }
+    };
+
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         history: Mutex::new(vec![None; HISTORY]),
@@ -169,22 +234,11 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         channels,
         source: Mutex::new(Analyzer::new(rate)),
         calibration_source: Mutex::new(None),
+        local_net,
+        local_offset_ns: Arc::new(AtomicI64::new(opts.local_offset_ns)),
+        servo: ServoShared::default(),
         layout: Mutex::new((0, String::new())),
     });
-
-    // Local playback: same scheduler, identity clock.
-    let local = match &opts.local_output {
-        None => None,
-        Some(dev) => {
-            let mut cfg = ReceiverConfig::new(rate, channels as usize, 48_000);
-            cfg.target_delay_ns = opts.target_delay_ns;
-            cfg.user_offset_ns = opts.local_offset_ns;
-            let (net, audio) = rt::split(cfg, true);
-            let (lvl, writer) = level(48_000, opts.local_volume, false, opts.local_gain);
-            let playback = Playback::start(dev.clone(), Route::Stereo, audio, writer, false)?;
-            Some((Arc::new(Mutex::new(net)), Mutex::new(playback), lvl))
-        }
-    };
 
     let mut threads = Vec::new();
 
@@ -357,17 +411,33 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     {
         let shared = shared.clone();
         let socket = socket.try_clone()?;
-        let local_net = local.as_ref().map(|(n, _, _)| n.clone());
+        let local_net = shared.local_net.clone();
         threads.push(std::thread::Builder::new().name("cf-send-audio".into()).spawn(move || {
             let mut packer = Sender::new(session, rate, channels, Codec::PcmS16);
             let mut block = Vec::new();
             let mut packets: Vec<AudioPacket> = Vec::new();
             let (mut wire, mut sealed) = (Vec::with_capacity(1500), Vec::with_capacity(1600));
+            // Click chunks whose time has not come yet (additive servo mode):
+            // capture block sizes vary, so a chunk may belong to a later block.
+            let mut pending_clicks: Vec<(crossfeed_audio::BlockInfo, Vec<f32>)> = Vec::new();
+            let mut click_scratch: Vec<f32> = Vec::new();
             while !shared.stop.load(Ordering::Relaxed) {
                 let info = {
                     let mut cal = shared.calibration_source.lock().unwrap();
                     match cal.as_mut() {
-                        Some(rx) => match rx.pop(&mut block) {
+                        // The servo mixes quiet clicks INTO the music; the
+                        // measured device keeps playing while they sound.
+                        Some((rx, true)) => match capture.pop(&mut block) {
+                            Some(i) => {
+                                mix_clicks(rx, &mut pending_clicks, &mut click_scratch, &mut block, &i, rate, channels as usize);
+                                i
+                            }
+                            None => {
+                                std::thread::sleep(Duration::from_millis(1));
+                                continue;
+                            }
+                        },
+                        Some((rx, false)) => match rx.pop(&mut block) {
                             Some(i) => i,
                             None => {
                                 // The calibration feeder owns this source and
@@ -423,12 +493,23 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
     }
 
     let advert = if opts.advertise { Some(Advert::register(&opts.name, Role::Sender, port)?) } else { None };
+
+    // Real-time trim servo worker. Idles unless enabled.
+    {
+        let shared = shared.clone();
+        let socket = socket.try_clone()?;
+        let local_name = opts.name.clone();
+        let has_local = opts.local_output.is_some();
+        threads.push(std::thread::Builder::new().name("cf-servo".into()).spawn(move || {
+            servo_loop(shared, socket, local_name, has_local);
+        })?);
+    }
+
     Ok(SenderHandle {
         shared,
         socket,
         threads,
         local,
-        local_offset_ns: AtomicI64::new(opts.local_offset_ns),
         base_delay_ns: AtomicI64::new(opts.target_delay_ns),
         auto_delay: AtomicBool::new(true),
         delay_reason: Mutex::new(String::new()),
@@ -440,6 +521,45 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         code,
         name: opts.name,
     })
+}
+
+/// Mix pending click chunks from the servo into a music block, aligning by
+/// capture timestamps. Chunks belonging to a later block stay in `pending`.
+fn mix_clicks(
+    rx: &mut CaptureRx,
+    pending: &mut Vec<(crossfeed_audio::BlockInfo, Vec<f32>)>,
+    scratch: &mut Vec<f32>,
+    block: &mut [f32],
+    info: &crossfeed_audio::BlockInfo,
+    rate: u32,
+    ch: usize,
+) {
+    let block_frames = info.frames as i64;
+    let mut due = std::mem::take(pending);
+    while let Some(ci) = rx.pop(scratch) {
+        due.push((ci, std::mem::take(scratch)));
+    }
+    for (ci, samples) in due {
+        let start = (ci.capture_ns - info.capture_ns) * rate as i64 / 1_000_000_000;
+        let end = start + ci.frames as i64;
+        if end <= 0 {
+            continue; // stale chunk (clock hiccup); drop it
+        }
+        if start >= block_frames {
+            pending.push((ci, samples)); // belongs to a later block
+            continue;
+        }
+        let (s, e) = (start.max(0) as usize, end.min(block_frames) as usize);
+        for f in s..e {
+            for c in 0..ch {
+                let bi = f * ch + c;
+                let si = (f as i64 - start) as usize * ch + c;
+                if bi < block.len() && si < samples.len() {
+                    block[bi] += samples[si];
+                }
+            }
+        }
+    }
 }
 
 /// Feed `train` (interleaved, `channels`) into `tx` in 10 ms chunks, paced
@@ -492,6 +612,167 @@ fn prune(
     stale.retain(|_, s| s.since.elapsed() < STALE_GRACE);
 }
 
+// ── Real-time trim servo ────────────────────────────────────────────────
+
+/// How often the servo measures each device.
+const SERVO_INTERVAL: Duration = Duration::from_secs(90);
+/// Minimum source energy for a round: in silence the clicks are audible and
+/// there is nothing to keep in sync.
+const SERVO_MIN_ENERGY: f32 = 0.05;
+/// Clicks per device per round: two agreeing clicks are the minimum the
+/// detector accepts.
+const SERVO_CLICKS: usize = 2;
+/// Click level relative to the calibration template: audible faintly, masked
+/// by music at normal listening levels.
+const SERVO_CLICK_SCALE: f32 = 0.6;
+
+/// One servo step: correct a fraction of the residual, clamped per step and
+/// in total, with a dead zone so jitter is not chased. `residual_ms` is the
+/// measured minus expected delay (+ = late); the returned trim DELTA is added
+/// to the device offset (offset is "positive plays later", so a late device
+/// gets a negative trim). `trim_ms` is the accumulated trim so far.
+pub fn servo_correction(residual_ms: f64, trim_ms: f64) -> Option<f64> {
+    const FRACTION: f64 = 0.35;
+    const STEP_MAX_MS: f64 = 0.5;
+    const TOTAL_MAX_MS: f64 = 30.0;
+    const DEADZONE_MS: f64 = 1.0;
+    if residual_ms.abs() < DEADZONE_MS {
+        return None;
+    }
+    let step = (-residual_ms * FRACTION).clamp(-STEP_MAX_MS, STEP_MAX_MS);
+    let new_trim = (trim_ms + step).clamp(-TOTAL_MAX_MS, TOTAL_MAX_MS);
+    let delta = new_trim - trim_ms;
+    (delta.abs() > 1e-9).then_some(delta)
+}
+
+/// Measure one device's residual with quiet clicks mixed into the music.
+/// `offset_ns` is the device's current manual trim (included in the
+/// expectation, so the result IS the residual). Returns (delay, spread) s.
+fn servo_measure(shared: &Shared, offset_ns: i64) -> Option<(f64, f64)> {
+    use crossfeed_core::calibrate;
+    let rate = shared.rate;
+    let channels = shared.channels as usize;
+    let target_delay_ns = shared.target_delay_ns.load(Ordering::Relaxed);
+    let lead_ns: i64 = 300_000_000;
+    let scheduled_s = (lead_ns + target_delay_ns + offset_ns.max(0)) as f64 / 1e9;
+    let mic_duration = Duration::from_secs_f64(scheduled_s + SERVO_CLICKS as f64 * calibrate::CLICK_INTERVAL_S + 0.6);
+
+    let (cal_tx, cal_rx) = capture_channel(rate, channels);
+    let first_capture_ns = now_ns() + lead_ns;
+    *shared.calibration_source.lock().unwrap() = Some((cal_rx, true));
+    let train: Vec<f32> = calibrate::click_train(rate, SERVO_CLICKS)
+        .iter()
+        .map(|v| v * SERVO_CLICK_SCALE)
+        .flat_map(|v| std::iter::repeat(v).take(channels))
+        .collect();
+    let feeder = std::thread::Builder::new()
+        .name("cf-servo-feed".into())
+        .spawn(move || feed_clicks(rate, channels, &train, first_capture_ns, cal_tx))
+        .ok()?;
+    // The system default microphone listens, at the listening position.
+    let mic_res = crossfeed_audio::mic::capture_from(None, mic_duration);
+    *shared.calibration_source.lock().unwrap() = None;
+    let _ = feeder.join();
+    let mic = mic_res.ok()?;
+    let mic_rate = mic.sample_rate;
+    let expected_first_ns = first_capture_ns + target_delay_ns + offset_ns;
+    let expected_first = (expected_first_ns - mic.start_ns) as f64 * mic_rate as f64 / 1e9;
+    let template = calibrate::click_template(mic_rate);
+    calibrate::detect_delay(&mic.samples, mic_rate, &template, expected_first, SERVO_CLICKS)
+}
+
+/// One servo round: measure every device in turn and nudge its offset a
+/// bounded step toward zero residual. Music keeps playing throughout — the
+/// clicks are mixed in additively, nothing is muted.
+fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_local: bool) {
+    // Manual calibration wins: never stomp an in-progress measurement.
+    if shared.calibration_source.lock().unwrap().is_some() {
+        return;
+    }
+    let peers: Vec<(SocketAddr, String, f64)> = {
+        shared
+            .peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p.subscribed)
+            .map(|(a, p)| (*a, p.name.clone(), p.report.as_ref().map(|r| r.user_offset_ms as f64).unwrap_or(0.0)))
+            .collect()
+    };
+
+    let mut entries: Vec<ServoDevice> = Vec::new();
+    let mut error: Option<String> = None;
+    let mut prev = shared.servo.state.lock().unwrap();
+    let trim_of = |name: &str, prev: &ServoState| prev.devices.iter().find(|d| d.name == name).map(|d| d.trim_ms).unwrap_or(0.0);
+
+    if has_local {
+        let cur_ms = shared.local_offset_ns.load(Ordering::Relaxed) as f64 / 1e6;
+        match servo_measure(shared, (cur_ms * 1e6).round() as i64) {
+            Some((residual_s, spread_s)) => {
+                let residual_ms = residual_s * 1e3;
+                let trim = trim_of(local_name, &prev);
+                let delta = servo_correction(residual_ms, trim);
+                if let Some(d) = delta {
+                    let new_ns = ((cur_ms + d) * 1e6).round() as i64;
+                    shared.local_offset_ns.store(new_ns, Ordering::Relaxed);
+                    if let Some(n) = &shared.local_net {
+                        n.lock().unwrap().set_user_offset_ns(new_ns);
+                    }
+                }
+                entries.push(ServoDevice { name: local_name.to_string(), residual_ms, spread_ms: spread_s * 1e3, trim_ms: trim + delta.unwrap_or(0.0) });
+            }
+            None => error = Some(format!("{local_name}: clicks not heard")),
+        }
+    }
+
+    for (addr, name, offset_ms) in peers {
+        match servo_measure(shared, (offset_ms * 1e6) as i64) {
+            Some((residual_s, spread_s)) => {
+                let residual_ms = residual_s * 1e3;
+                let trim = trim_of(&name, &prev);
+                let delta = servo_correction(residual_ms, trim);
+                if let Some(d) = delta {
+                    let new_offset_ns = ((offset_ms + d) * 1e6).round() as i64;
+                    let (mut out, mut sealed) = (Vec::new(), Vec::new());
+                    Message::SetOffset { session: shared.session, offset_ns: new_offset_ns }.encode(&mut out);
+                    let peers = shared.peers.lock().unwrap();
+                    if let Some(peer) = peers.get(&addr) {
+                        peer.sealer.seal(&out, &mut sealed);
+                        let _ = socket.send_to(&sealed, addr);
+                    }
+                }
+                entries.push(ServoDevice { name, residual_ms, spread_ms: spread_s * 1e3, trim_ms: trim + delta.unwrap_or(0.0) });
+            }
+            None => error = Some(format!("{name}: clicks not heard")),
+        }
+    }
+
+    prev.devices = entries;
+    prev.last_round = Some(Instant::now());
+    prev.error = error;
+}
+
+/// Servo worker: every [`SERVO_INTERVAL`], while music plays, measure and
+/// nudge. Cheap to keep running: sleeps almost all the time.
+fn servo_loop(shared: Arc<Shared>, socket: UdpSocket, local_name: String, has_local: bool) {
+    let mut last = Instant::now();
+    while !shared.stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_secs(2));
+        if !shared.servo.enabled.load(Ordering::Relaxed) || last.elapsed() < SERVO_INTERVAL {
+            continue;
+        }
+        let energy = {
+            let a = shared.source.lock().unwrap();
+            a.bands().iter().map(|&v| v as f32).sum::<f32>()
+        };
+        if energy < SERVO_MIN_ENERGY {
+            continue; // silence: clicks would be audible, nothing to sync
+        }
+        last = Instant::now();
+        run_servo_round(&shared, &socket, &local_name, has_local);
+    }
+}
+
 /// A device to calibrate: `None` is this machine's own speakers.
 #[derive(Clone, Debug)]
 pub struct CalibrationDevice {
@@ -533,12 +814,12 @@ impl SenderHandle {
 
     /// Device the sender's own in-sync copy plays on.
     pub fn local_output_name(&self) -> Option<String> {
-        self.local.as_ref().map(|(_, p, _)| p.lock().unwrap().name())
+        self.local.as_ref().map(|(p, _)| p.lock().unwrap().name())
     }
 
     /// (link type, driver-reported latency ms) of this machine's own output.
     pub fn local_output_info(&self) -> Option<(Transport, f64)> {
-        self.local.as_ref().map(|(_, p, _)| {
+        self.local.as_ref().map(|(p, _)| {
             let p = p.lock().unwrap();
             (p.transport(), p.latency_ns() as f64 / 1e6)
         })
@@ -547,19 +828,19 @@ impl SenderHandle {
     /// Choose this machine's own output (`None` = follow the system default).
     pub fn set_local_output(&self, name: Option<String>) -> Result<(), Error> {
         match &self.local {
-            Some((_, p, _)) => p.lock().unwrap().set_choice(name),
+            Some((p, _)) => p.lock().unwrap().set_choice(name),
             None => Err("this sender does not play locally".into()),
         }
     }
 
     pub fn local_output_choice(&self) -> Option<String> {
-        self.local.as_ref().and_then(|(_, p, _)| p.lock().unwrap().choice().map(str::to_string))
+        self.local.as_ref().and_then(|(p, _)| p.lock().unwrap().choice().map(str::to_string))
     }
 
     /// Call every few hundred ms from the owning thread: keeps the local
     /// output alive across device changes and adapts the shared delay.
     pub fn maintain(&self) {
-        if let Some((_, p, _)) = &self.local {
+        if let Some((p, _)) = &self.local {
             p.lock().unwrap().maintain();
         }
         if self.auto_delay.load(Ordering::Relaxed) {
@@ -585,7 +866,7 @@ impl SenderHandle {
             }
         };
         if let Some((t, l)) = self.local_output_info() {
-            consider(&self.name.clone(), l, self.local_offset_ns.load(Ordering::Relaxed) as f64 / 1e6, t);
+            consider(&self.name.clone(), l, self.shared.local_offset_ns.load(Ordering::Relaxed) as f64 / 1e6, t);
         }
         for p in self.peers() {
             if let Some(r) = &p.report {
@@ -647,12 +928,12 @@ impl SenderHandle {
 
     /// Stats of the sender's own speakers.
     pub fn local_stats(&self) -> Option<ReceiverStats> {
-        self.local.as_ref().map(|(n, _, _)| n.lock().unwrap().stats())
+        self.shared.local_net.as_ref().map(|n| n.lock().unwrap().stats())
     }
 
     pub fn set_local_offset_ns(&self, ns: i64) {
-        self.local_offset_ns.store(ns, Ordering::Relaxed);
-        if let Some((n, _, _)) = &self.local {
+        self.shared.local_offset_ns.store(ns, Ordering::Relaxed);
+        if let Some(n) = &self.shared.local_net {
             n.lock().unwrap().set_user_offset_ns(ns);
         }
     }
@@ -726,33 +1007,61 @@ impl SenderHandle {
     }
 
     pub fn set_local_channel(&self, channel: crossfeed_core::packet::Channel) {
-        if let Some((_, _, l)) = &self.local {
+        if let Some((_, l)) = &self.local {
             l.set_channel(channel);
         }
     }
 
     pub fn local_channel(&self) -> crossfeed_core::packet::Channel {
-        self.local.as_ref().map(|(_, _, l)| l.channel()).unwrap_or_default()
+        self.local.as_ref().map(|(_, l)| l.channel()).unwrap_or_default()
     }
 
     pub fn set_local_volume(&self, volume: f32, muted: bool) {
-        if let Some((_, _, l)) = &self.local {
+        if let Some((_, l)) = &self.local {
             l.set(volume, muted);
         }
     }
 
     pub fn local_volume(&self) -> Option<(f32, bool)> {
-        self.local.as_ref().map(|(_, _, l)| (l.volume(), l.muted()))
+        self.local.as_ref().map(|(_, l)| (l.volume(), l.muted()))
     }
 
     /// Spectrum of what this machine's own speakers play.
     pub fn local_spectrum(&self) -> Option<Bands> {
-        self.local.as_ref().map(|(_, _, l)| l.bands())
+        self.local.as_ref().map(|(_, l)| l.bands())
     }
 
     /// Spectrum of the captured source.
     pub fn source_spectrum(&self) -> Bands {
         self.shared.source.lock().unwrap().bands()
+    }
+
+    /// Enable/disable the real-time trim servo (quiet periodic clicks keep
+    /// every device's offset on target as its latency drifts).
+    pub fn set_servo(&self, on: bool) {
+        self.shared.servo.enabled.store(on, Ordering::Relaxed);
+        if !on {
+            self.shared.servo.state.lock().unwrap().error = None;
+        }
+    }
+
+    pub fn servo_enabled(&self) -> bool {
+        self.shared.servo.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn servo_status(&self) -> ServoStatus {
+        let s = self.shared.servo.state.lock().unwrap();
+        ServoStatus {
+            enabled: self.servo_enabled(),
+            last_round_ago_s: s.last_round.map(|t| t.elapsed().as_secs_f64()),
+            devices: s.devices.iter().map(|d| ServoDeviceStatus {
+                name: d.name.clone(),
+                residual_ms: d.residual_ms,
+                spread_ms: d.spread_ms,
+                trim_ms: d.trim_ms,
+            }).collect(),
+            error: s.error.clone(),
+        }
     }
 
     /// Set the shared delay (in auto mode: the minimum; slow devices may
@@ -771,7 +1080,7 @@ impl SenderHandle {
 
     fn apply_delay(&self, ns: i64) {
         self.shared.target_delay_ns.store(ns, Ordering::Relaxed);
-        if let Some((n, _, _)) = &self.local {
+        if let Some(n) = &self.shared.local_net {
             n.lock().unwrap().set_target_delay_ns(ns);
         }
         let (mut out, mut sealed) = (Vec::new(), Vec::new());
@@ -946,7 +1255,7 @@ impl SenderHandle {
             std::thread::sleep(Duration::from_millis(150));
 
             let offset_ns = match dev.addr {
-                None => self.local_offset_ns.load(Ordering::Relaxed),
+                None => self.shared.local_offset_ns.load(Ordering::Relaxed),
                 Some(addr) => self
                     .shared
                     .peers
@@ -972,7 +1281,7 @@ impl SenderHandle {
             // (fed as-is it would play at `channels`× speed and pitch).
             let (cal_tx, cal_rx) = capture_channel(rate, channels);
             let first_capture_ns = now_ns() + lead_ns;
-            *self.shared.calibration_source.lock().unwrap() = Some(cal_rx);
+            *self.shared.calibration_source.lock().unwrap() = Some((cal_rx, false));
             let train: Vec<f32> = calibrate::click_train(rate, clicks)
                 .into_iter()
                 .flat_map(|v| std::iter::repeat(v).take(channels))
@@ -1017,5 +1326,69 @@ impl Drop for SenderHandle {
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servo_correction_math() {
+        // Dead zone: tiny residuals are not chased.
+        assert_eq!(servo_correction(0.5, 0.0), None);
+        assert_eq!(servo_correction(-0.9, 0.0), None);
+        // Late device → negative trim (plays earlier), 35% of the residual
+        // (within the per-step clamp).
+        let d = servo_correction(1.2, 0.0).unwrap();
+        assert!((d - (-0.42)).abs() < 1e-9);
+        // Early device → positive trim.
+        let d = servo_correction(-1.2, 0.0).unwrap();
+        assert!((d - 0.42).abs() < 1e-9);
+        // Per-step clamp: large residuals move at most 0.5 ms per round.
+        assert_eq!(servo_correction(100.0, 0.0), Some(-0.5));
+        // Total clamp near the cap: only the remainder fits.
+        let d = servo_correction(-100.0, 29.9).unwrap();
+        assert!((d - (30.0 - 29.9)).abs() < 1e-9);
+        // At the cap nothing moves.
+        assert_eq!(servo_correction(-100.0, 30.0), None);
+    }
+
+    #[test]
+    fn mix_clicks_aligns_by_timestamp() {
+        // 48 kHz stereo: a 20 ms music block; one 10 ms click chunk starting
+        // 15 ms in — only its second half overlaps.
+        let (rate, ch) = (48_000u32, 2usize);
+        let t0 = 1_000_000_000i64;
+        let mut block = vec![1.0f32; 960 * ch];
+        let info = crossfeed_audio::BlockInfo { frames: 960, capture_ns: t0 };
+        let (mut tx, mut rx) = capture_channel(rate, ch);
+        tx.push(&vec![0.5f32; 480 * ch], t0 + 15_000_000);
+        let (mut pending, mut scratch) = (Vec::new(), Vec::new());
+        mix_clicks(&mut rx, &mut pending, &mut scratch, &mut block, &info, rate, ch);
+        assert_eq!(block[0], 1.0);
+        assert_eq!(block[720 * ch - 1], 1.0); // 15 ms boundary − 1 frame
+        assert_eq!(block[720 * ch], 1.5);
+        assert_eq!(block[959 * ch], 1.5);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn mix_clicks_defers_future_chunks() {
+        let (rate, ch) = (48_000u32, 2usize);
+        let t0 = 5_000_000_000i64;
+        let mut block = vec![0.25f32; 480 * ch]; // 10 ms
+        let info = crossfeed_audio::BlockInfo { frames: 480, capture_ns: t0 };
+        let (mut tx, mut rx) = capture_channel(rate, ch);
+        tx.push(&vec![0.5f32; 480 * ch], t0 + 10_000_000); // belongs to the next block
+        let (mut pending, mut scratch) = (Vec::new(), Vec::new());
+        mix_clicks(&mut rx, &mut pending, &mut scratch, &mut block, &info, rate, ch);
+        assert!(block.iter().all(|&v| v == 0.25));
+        assert_eq!(pending.len(), 1);
+        let info2 = crossfeed_audio::BlockInfo { frames: 480, capture_ns: t0 + 10_000_000 };
+        let mut block2 = vec![0.0f32; 480 * ch];
+        mix_clicks(&mut rx, &mut pending, &mut scratch, &mut block2, &info2, rate, ch);
+        assert_eq!(block2[0], 0.5);
+        assert!(pending.is_empty());
     }
 }

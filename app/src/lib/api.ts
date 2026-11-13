@@ -127,6 +127,12 @@ export interface LiveStatus {
   retransmits: number;
   capturePeakDb: number | null;
   captureError: string | null;
+  servo: {
+    enabled: boolean;
+    lastRoundAgoS: number | null;
+    devices: { name: string; residualMs: number; spreadMs: number; trimMs: number }[];
+    error: string | null;
+  } | null;
   local: LiveDevice | null;
   autoDelay: boolean;
   delayReason: string;
@@ -186,5 +192,7 @@ export const liveApi = {
   addOutput: async (name: string) => (need(), invoke<void>("live_add_output", { name })),
   removeOutput: async (id: string) => (need(), invoke<void>("live_remove_output", { id })),
   setAutoDelay: async (on: boolean) => (need(), invoke<void>("live_set_auto_delay", { on })),
+  /** Real-time trim servo: quiet periodic clicks keep offsets on target. */
+  setServo: async (on: boolean) => (need(), invoke<void>("live_set_servo", { on })),
   setDelay: async (ms: number) => (need(), invoke<void>("live_set_delay", { ms })),
 };

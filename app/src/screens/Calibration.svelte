@@ -24,6 +24,14 @@
   const MIC_KEY = "crossfeed.calMic";
   let mics = $state<string[]>([]);
   let mic = $state(localStorage.getItem(MIC_KEY) ?? "");
+  /** Real-time trim servo: quiet periodic clicks keep offsets on target. */
+  const SERVO_KEY = "crossfeed.servo";
+  let servoOn = $state(localStorage.getItem(SERVO_KEY) === "1");
+  function setServo(on: boolean) {
+    servoOn = on;
+    localStorage.setItem(SERVO_KEY, on ? "1" : "0");
+    liveApi.setServo(on).catch(() => {});
+  }
   async function loadMics() {
     try {
       mics = await liveApi.inputs();
@@ -41,6 +49,8 @@
   onMount(() => {
     startPolling();
     loadMics();
+    // Restore the servo preference into the running session.
+    if (servoOn) liveApi.setServo(true).catch(() => {});
     return () => stopPolling();
   });
 
@@ -113,6 +123,35 @@
           {/each}
         </select>
         <p class="hint">{t("cal.micHelp")}</p>
+      </div>
+
+      <div class="field">
+        <label class="auto" title={t("cal.servoHelp")}>
+          <input type="checkbox" checked={servoOn} onchange={(e) => setServo(e.currentTarget.checked)} /> {t("cal.servo")}
+        </label>
+        {#if servoOn && live.status?.servo}
+          {@const sv = live.status.servo}
+          <p class="hint">
+            {#if sv.error}
+              {sv.error}
+            {:else if sv.lastRoundAgoS !== null}
+              {t("cal.servoLast")} · {Math.round(sv.lastRoundAgoS)} s
+            {:else}
+              {t("cal.servoPending")}
+            {/if}
+          </p>
+          {#if sv.devices.length}
+            <ul class="servo">
+              {#each sv.devices as d}
+                <li>
+                  <span class="mono">{d.name}</span>
+                  <span class="num">{d.trimMs >= 0 ? "+" : ""}{d.trimMs.toFixed(1)} ms</span>
+                  <span class="muted num">±{d.spreadMs.toFixed(1)}</span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
       </div>
 
       <ul class="devices">
@@ -193,6 +232,10 @@
   .label { font-size: var(--ef-fs-caption); font-weight: var(--ef-fw-medium); color: var(--text-muted); letter-spacing: 0.04em; }
   .select { height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); background: var(--surface-base); color: var(--text-strong); font: inherit; font-size: var(--ef-fs-caption); min-width: 0; max-width: 100%; }
   .hint { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
+  .servo { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .servo li { display: flex; gap: var(--ef-space-4); align-items: baseline; padding: var(--ef-space-2); font-size: var(--ef-fs-caption); }
+  .servo li + li { border-top: 1px solid var(--line); }
+  .servo .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .actions { display: flex; gap: var(--ef-space-3); align-items: center; }
   .primary { align-self: flex-start; }

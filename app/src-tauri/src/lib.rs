@@ -276,6 +276,12 @@ async fn live_set_auto_delay(state: Live<'_>, on: bool) -> Result<(), String> {
     blocking!(state, |s| s.set_auto_delay(on))?
 }
 
+/// Enable/disable the real-time trim servo (sender).
+#[tauri::command]
+async fn live_set_servo(state: Live<'_>, on: bool) -> Result<(), String> {
+    blocking!(state, |s| s.set_servo(on))?
+}
+
 #[tauri::command]
 async fn live_calibrate(state: Live<'_>, mic: Option<String>) -> Result<Vec<live::CalibrationResult>, String> {
     blocking!(state, |s| s.calibrate(mic))?
@@ -326,6 +332,7 @@ pub fn run() {
             live_remove_output,
             live_set_layout,
             live_set_auto_delay,
+            live_set_servo,
             live_calibrate,
             live_verify_calibration,
             live_inputs
