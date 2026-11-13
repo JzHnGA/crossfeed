@@ -11,7 +11,9 @@
 
   let running = $state(false);
   let error = $state("");
-  let results = $state<{ name: string; measuredDelayMs: number; offsetMs: number; status: string }[]>([]);
+  let results = $state<{ name: string; measuredDelayMs: number; offsetMs: number; status: string; spreadMs: number }[]>([]);
+  /** "cal" shows measured delay + applied offset; "verify" shows residuals. */
+  let mode = $state<"cal" | "verify">("cal");
 
   let role = $derived(live.status?.role ?? "idle");
   let devices = $derived(allDevices(live.status));
@@ -50,11 +52,27 @@
     running = true;
     error = "";
     results = [];
+    mode = "cal";
     try {
       results = await liveApi.calibrate(mic || null);
       await new Promise((r) => setTimeout(r, 300));
       justDone = true;
       setTimeout(() => (justDone = false), 700);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      running = false;
+    }
+  }
+
+  /** Re-measure with the current offsets: the result is the residual error. */
+  async function verify() {
+    if (running) return;
+    running = true;
+    error = "";
+    try {
+      results = await liveApi.verifyCalibration(mic || null);
+      mode = "verify";
     } catch (e) {
       error = String(e);
     } finally {
@@ -106,8 +124,16 @@
               {@const r = results.find((x) => x.name === d.name)}
               <span class="res">
                 {#if r?.status === "ok"}
-                  <span class="num" use:scramble>{r.measuredDelayMs.toFixed(1)} ms</span>
-                  <Readout value={(r.offsetMs >= 0 ? "+" : "") + r.offsetMs.toFixed(1)} unit="ms" size="sm" />
+                  {#if mode === "cal"}
+                    <span class="num" use:scramble>{r.measuredDelayMs.toFixed(1)} ms</span>
+                    <span class="muted num">±{r.spreadMs.toFixed(1)}</span>
+                    <Readout value={(r.offsetMs >= 0 ? "+" : "") + r.offsetMs.toFixed(1)} unit="ms" size="sm" />
+                  {:else}
+                    <span class="muted">{t("cal.residual")}</span>
+                    {@const a = Math.abs(r.measuredDelayMs)}
+                    <Readout value={(r.measuredDelayMs >= 0 ? "+" : "") + r.measuredDelayMs.toFixed(1)} unit="ms" size="sm" level={a < 1 ? "normal" : a < 3 ? "warn" : "critical"} />
+                    <span class="muted num">±{r.spreadMs.toFixed(1)}</span>
+                  {/if}
                 {:else}
                   <span class="muted">{t("cal.notHeard")}</span>
                 {/if}
@@ -123,10 +149,16 @@
         <p class="error" role="alert"><strong>{t("error.generic")}</strong>{error}</p>
       {/if}
 
-      <button class="btn go big primary" class:done={justDone} onclick={calibrate} disabled={running || devices.length === 0} aria-busy={running}>
-        <span aria-hidden="true">◎</span>
-        {running ? t("cal.running") : t("cal.start")}
-      </button>
+      <div class="actions">
+        <button class="btn go big primary" class:done={justDone} onclick={calibrate} disabled={running || devices.length === 0} aria-busy={running && mode === "cal"}>
+          <span aria-hidden="true">◎</span>
+          {running && mode === "cal" ? t("cal.running") : t("cal.start")}
+        </button>
+        <button class="btn big" onclick={verify} disabled={running || devices.length === 0} aria-busy={running && mode === "verify"} title={t("cal.verifyHelp")}>
+          {t("cal.verify")}
+        </button>
+      </div>
+      <p class="hint">{mode === "verify" ? t("cal.verifyHelp") : ""}</p>
     </div>
   {/if}
 </div>
@@ -162,5 +194,6 @@
   .select { height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); background: var(--surface-base); color: var(--text-strong); font: inherit; font-size: var(--ef-fs-caption); min-width: 0; max-width: 100%; }
   .hint { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
 
+  .actions { display: flex; gap: var(--ef-space-3); align-items: center; }
   .primary { align-self: flex-start; }
 </style>

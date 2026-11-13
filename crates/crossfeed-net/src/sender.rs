@@ -318,18 +318,16 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                             let _ = socket.send_to(&sealed, from);
                         }
                     }
-                    Message::Layout { json, .. } => {
-                        // An edit made on a receiver: adopt it and tell everyone.
-                        if json.len() <= crossfeed_core::packet::MAX_LAYOUT_BYTES {
-                            {
-                                let mut l = shared.layout.lock().unwrap();
-                                if l.1 != json {
-                                    l.0 += 1;
-                                    l.1 = json;
-                                }
+                    // An edit made on a receiver: adopt it and tell everyone.
+                    Message::Layout { json, .. } if json.len() <= crossfeed_core::packet::MAX_LAYOUT_BYTES => {
+                        {
+                            let mut l = shared.layout.lock().unwrap();
+                            if l.1 != json {
+                                l.0 += 1;
+                                l.1 = json;
                             }
-                            broadcast_layout(&shared, &socket, &mut peers);
                         }
+                        broadcast_layout(&shared, &socket, &mut peers);
                     }
                     Message::Nack { seqs, .. } => {
                         let h = shared.history.lock().unwrap();
@@ -507,6 +505,9 @@ pub struct CalibrationOutcome {
     pub measured_delay_ms: f64,
     pub offset_ms: f64,
     pub status: String,
+    /// Max-min spread of the agreeing clicks (ms): a small spread means a
+    /// clean measurement; don't trust the delay to better than this.
+    pub spread_ms: f64,
 }
 
 impl SenderHandle {
@@ -785,6 +786,65 @@ impl SenderHandle {
     /// offsets so everything is heard at once. Blocks while the mic records.
     /// The device with the largest delay becomes the reference (offset 0).
     pub fn run_calibration(&self, devices: &[CalibrationDevice], mic: Option<&str>) -> Result<Vec<CalibrationOutcome>, Error> {
+        let results = self.measure_isolated(devices, mic)?;
+
+        // Align to the slowest measured device.
+        let max_delay = results.iter().map(|(_, d, _)| *d).filter(|d| d.is_finite()).fold(f64::MIN, f64::max);
+        let mut out = Vec::new();
+        for (dev, delay, spread) in results {
+            if !delay.is_finite() {
+                out.push(CalibrationOutcome {
+                    name: dev.name.clone(),
+                    addr: dev.addr,
+                    measured_delay_ms: 0.0,
+                    offset_ms: 0.0,
+                    status: "not heard (check the microphone and that this device is playing)".into(),
+                    spread_ms: 0.0,
+                });
+                continue;
+            }
+            let offset_ms = (max_delay - delay) * 1e3;
+            let offset_ns = (offset_ms * 1e6).round() as i64;
+            match dev.addr {
+                None => self.set_local_offset_ns(offset_ns),
+                Some(a) => self.set_peer_offset_ns(a, offset_ns)?,
+            }
+            out.push(CalibrationOutcome {
+                name: dev.name.clone(),
+                addr: dev.addr,
+                measured_delay_ms: delay * 1e3,
+                offset_ms,
+                status: "ok".into(),
+                spread_ms: spread * 1e3,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Re-measure with the offsets already applied: the returned delay IS
+    /// the residual error (≈ 0 when calibration worked; a large residual
+    /// means the device's latency changed — e.g. a Bluetooth codec
+    /// re-buffered — and calibration should be redone). Nothing is changed.
+    pub fn verify_calibration(&self, devices: &[CalibrationDevice], mic: Option<&str>) -> Result<Vec<CalibrationOutcome>, Error> {
+        let results = self.measure_isolated(devices, mic)?;
+        Ok(results
+            .into_iter()
+            .map(|(dev, delay, spread)| CalibrationOutcome {
+                name: dev.name.clone(),
+                addr: dev.addr,
+                measured_delay_ms: delay * 1e3,
+                offset_ms: 0.0,
+                status: if delay.is_finite() { "ok" } else { "not heard (check the microphone and that this device is playing)" }.into(),
+                spread_ms: spread * 1e3,
+            })
+            .collect())
+    }
+
+    /// The measurement half of calibration/verification: refresh the shared
+    /// delay, mute everything, measure each device in turn with boosted OS
+    /// volumes, restore everything (even on error). Returns per-device
+    /// (delay, spread) in seconds.
+    fn measure_isolated(&self, devices: &[CalibrationDevice], mic: Option<&str>) -> Result<Vec<(CalibrationDevice, f64, f64)>, Error> {
         const CLICKS: usize = 6;
         const LEAD_NS: i64 = 300_000_000;
 
@@ -851,37 +911,7 @@ impl SenderHandle {
             }
         }
 
-        let results = measured?;
-
-        // Align to the slowest measured device.
-        let max_delay = results.iter().map(|(_, d)| *d).filter(|d| d.is_finite()).fold(f64::MIN, f64::max);
-        let mut out = Vec::new();
-        for (dev, delay) in results {
-            if !delay.is_finite() {
-                out.push(CalibrationOutcome {
-                    name: dev.name.clone(),
-                    addr: dev.addr,
-                    measured_delay_ms: 0.0,
-                    offset_ms: 0.0,
-                    status: "not heard (check the microphone and that this device is playing)".into(),
-                });
-                continue;
-            }
-            let offset_ms = (max_delay - delay) * 1e3;
-            let offset_ns = (offset_ms * 1e6).round() as i64;
-            match dev.addr {
-                None => self.set_local_offset_ns(offset_ns),
-                Some(a) => self.set_peer_offset_ns(a, offset_ns)?,
-            }
-            out.push(CalibrationOutcome {
-                name: dev.name.clone(),
-                addr: dev.addr,
-                measured_delay_ms: delay * 1e3,
-                offset_ms,
-                status: "ok".into(),
-            });
-        }
-        Ok(out)
+        measured
     }
 
     /// Play the click train through one device at a time and listen. Every
@@ -894,7 +924,7 @@ impl SenderHandle {
         clicks: usize,
         lead_ns: i64,
         mic: Option<&str>,
-    ) -> Result<Vec<(CalibrationDevice, f64)>, Error> {
+    ) -> Result<Vec<(CalibrationDevice, f64, f64)>, Error> {
         use crossfeed_core::calibrate;
         let rate = self.shared.rate;
         let channels = self.shared.channels as usize;
@@ -962,8 +992,8 @@ impl SenderHandle {
             let expected_first_ns = first_capture_ns + target_delay_ns + offset_ns;
             let expected_first = (expected_first_ns - mic.start_ns) as f64 * mic_rate as f64 / 1e9;
             let template = calibrate::click_template(mic_rate);
-            let delay = calibrate::detect_delay(&mic.samples, mic_rate, &template, expected_first, clicks);
-            results.push((dev.clone(), delay.unwrap_or(f64::NAN)));
+            let (delay, spread) = calibrate::detect_delay(&mic.samples, mic_rate, &template, expected_first, clicks).unwrap_or((f64::NAN, 0.0));
+            results.push((dev.clone(), delay, spread));
 
             // Mute this device again before measuring the next one.
             match dev.addr {

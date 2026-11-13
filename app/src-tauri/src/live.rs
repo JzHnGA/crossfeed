@@ -119,6 +119,8 @@ pub struct CalibrationResult {
     pub measured_delay_ms: f64,
     pub offset_ms: f64,
     pub status: String,
+    /// Max-min spread of the agreeing clicks (ms): small = clean measurement.
+    pub spread_ms: f64,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -173,6 +175,19 @@ pub struct Peer {
 
 type Reply<T> = mpsc::Sender<T>;
 
+/// Devices a calibration/verification pass measures: the sender's own
+/// speakers first, then every paired receiver.
+fn calib_targets(handle: &crossfeed_net::sender::SenderHandle) -> Vec<crossfeed_net::sender::CalibrationDevice> {
+    let mut targets = Vec::new();
+    if handle.local_output_name().is_some() {
+        targets.push(crossfeed_net::sender::CalibrationDevice { addr: None, name: handle.name.clone() });
+    }
+    for p in handle.peers() {
+        targets.push(crossfeed_net::sender::CalibrationDevice { addr: Some(p.addr), name: p.name.clone() });
+    }
+    targets
+}
+
 enum Cmd {
     Send(SendRequest, Reply<Result<(), String>>),
     Receive(ReceiveRequest, Reply<Result<(), String>>),
@@ -187,6 +202,8 @@ enum Cmd {
     AutoDelay(bool, Reply<Result<(), String>>),
     /// Microphone to listen with (`None` = the default input).
     Calibrate(Option<String>, Reply<Result<Vec<CalibrationResult>, String>>),
+    /// Re-measure with current offsets: `measured_delay_ms` is the residual.
+    Verify(Option<String>, Reply<Result<Vec<CalibrationResult>, String>>),
     Layout(String, Reply<Result<(), String>>),
     AddOutput(String, Reply<Result<(), String>>),
     RemoveOutput(String, Reply<Result<(), String>>),
@@ -241,6 +258,9 @@ impl LiveService {
     }
     pub fn calibrate(&self, mic: Option<String>) -> Result<Vec<CalibrationResult>, String> {
         self.call(|t| Cmd::Calibrate(mic, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn verify_calibration(&self, mic: Option<String>) -> Result<Vec<CalibrationResult>, String> {
+        self.call(|t| Cmd::Verify(mic, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn set_auto_delay(&self, on: bool) -> Result<(), String> {
         self.call(|t| Cmd::AutoDelay(on, t)).unwrap_or_else(|| Err("live service stopped".into()))
@@ -563,19 +583,31 @@ impl Actor {
             Cmd::Calibrate(mic, reply) => {
                 let r = match &self.session {
                     Session::Sender { handle, .. } => {
-                        let mut targets: Vec<crossfeed_net::sender::CalibrationDevice> = Vec::new();
-                        if handle.local_output_name().is_some() {
-                            targets.push(crossfeed_net::sender::CalibrationDevice { addr: None, name: handle.name.clone() });
-                        }
-                        for p in handle.peers() {
-                            targets.push(crossfeed_net::sender::CalibrationDevice { addr: Some(p.addr), name: p.name.clone() });
-                        }
+                        let targets = calib_targets(handle);
                         if targets.is_empty() {
                             Err("no devices to calibrate".into())
                         } else {
                             handle.run_calibration(&targets, mic.as_deref()).map(|o| {
                                 o.into_iter()
-                                    .map(|x| CalibrationResult { name: x.name, measured_delay_ms: x.measured_delay_ms, offset_ms: x.offset_ms, status: x.status })
+                                    .map(|x| CalibrationResult { name: x.name, measured_delay_ms: x.measured_delay_ms, offset_ms: x.offset_ms, status: x.status, spread_ms: x.spread_ms })
+                                    .collect()
+                            }).map_err(|e| e.to_string())
+                        }
+                    }
+                    _ => Err("calibration runs on the sender".into()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Verify(mic, reply) => {
+                let r = match &self.session {
+                    Session::Sender { handle, .. } => {
+                        let targets = calib_targets(handle);
+                        if targets.is_empty() {
+                            Err("no devices to calibrate".into())
+                        } else {
+                            handle.verify_calibration(&targets, mic.as_deref()).map(|o| {
+                                o.into_iter()
+                                    .map(|x| CalibrationResult { name: x.name, measured_delay_ms: x.measured_delay_ms, offset_ms: x.offset_ms, status: x.status, spread_ms: x.spread_ms })
                                     .collect()
                             }).map_err(|e| e.to_string())
                         }

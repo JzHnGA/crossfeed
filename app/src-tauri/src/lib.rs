@@ -281,6 +281,12 @@ async fn live_calibrate(state: Live<'_>, mic: Option<String>) -> Result<Vec<live
     blocking!(state, |s| s.calibrate(mic))?
 }
 
+/// Re-measure with current offsets: `measured_delay_ms` is the residual.
+#[tauri::command]
+async fn live_verify_calibration(state: Live<'_>, mic: Option<String>) -> Result<Vec<live::CalibrationResult>, String> {
+    blocking!(state, |s| s.verify_calibration(mic))?
+}
+
 /// Microphones on this machine, default first (calibration input choice).
 #[tauri::command]
 async fn live_inputs() -> Result<Vec<String>, String> {
@@ -321,6 +327,7 @@ pub fn run() {
             live_set_layout,
             live_set_auto_delay,
             live_calibrate,
+            live_verify_calibration,
             live_inputs
         ])
         .build(tauri::generate_context!())

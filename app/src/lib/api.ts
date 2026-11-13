@@ -174,7 +174,10 @@ export const liveApi = {
   setChannel: async (id: string, channel: number) => (need(), invoke<void>("live_set_channel", { id, channel })),
   /** `mic`: input device to listen with; null = the default microphone. */
   calibrate: async (mic: string | null = null) =>
-    (need(), invoke<{ name: string; measuredDelayMs: number; offsetMs: number; status: string }[]>("live_calibrate", { mic })),
+    (need(), invoke<{ name: string; measuredDelayMs: number; offsetMs: number; status: string; spreadMs: number }[]>("live_calibrate", { mic })),
+  /** Re-measure with current offsets: `measuredDelayMs` is the residual. */
+  verifyCalibration: async (mic: string | null = null) =>
+    (need(), invoke<{ name: string; measuredDelayMs: number; offsetMs: number; status: string; spreadMs: number }[]>("live_verify_calibration", { mic })),
   inputs: async () => (need(), invoke<string[]>("live_inputs")),
   spectra: async () => (need(), invoke<Spectra>("live_spectra")),
   outputs: async () => (need(), invoke<OutputItem[]>("live_outputs")),
