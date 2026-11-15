@@ -544,7 +544,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crossfeed-app"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "crossfeed-audio",
  "crossfeed-core",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "crossfeed-audio"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "cpal",
  "crossfeed-core",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "crossfeed-cli"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "crossfeed-audio",
  "crossfeed-core",
@@ -587,14 +587,14 @@ dependencies = [
 
 [[package]]
 name = "crossfeed-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "rtrb",
 ]
 
 [[package]]
 name = "crossfeed-net"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chacha20poly1305",
  "crossfeed-audio",

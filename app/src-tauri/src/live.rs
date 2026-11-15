@@ -870,9 +870,15 @@ impl Actor {
                     }
                     v.push(d);
                 }
+                // The sender relays every peer's report — including this
+                // receiver's own (it is one of the sender's peers). Entries
+                // this screen already shows as its own devices would
+                // duplicate, so skip them.
+                let own: std::collections::HashSet<&str> = v.iter().map(|d| d.name.as_str()).collect();
                 let peers = handle
                     .group()
                     .into_iter()
+                    .filter(|g| !own.contains(g.name.as_str()))
                     .map(|g| live_device_from_report(format!("peer:{}", g.name), g.name, &g.report))
                     .collect();
                 (None, v, peers)
