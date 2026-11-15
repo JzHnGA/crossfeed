@@ -1,8 +1,16 @@
 # Local release builds (when CI is unavailable)
 
 Verified recipes for producing the release installers on a developer Mac,
-used to ship v0.1.11 while GitHub Actions was billing-blocked. CI remains
+used while shipping v0.1.11 with GitHub Actions billing-blocked. CI remains
 the normal path (`.github/workflows/release.yml`); this is the fallback.
+
+> **The Windows cross-build below produces a MinGW (gnu) exe that is BROKEN
+> in practice**: the app starts to a WebView2 "localhost refused to
+> connect" page. Tauri does not support the GNU toolchain on Windows —
+> exactly this error is the known symptom — so the exe must never be
+> shipped. The macOS recipe is fine. For a Windows installer without CI,
+> build on a Windows machine with MSVC (Visual Studio Build Tools +
+> rustup), which is the supported path.
 
 ## macOS dmg
 
@@ -40,39 +48,25 @@ EOF
 rm -f target/release/deps/*.dylib   # force relink; plain cargo relinks clean
 ```
 
-## Windows installer (cross from macOS)
+## Windows installer
 
-Uses the real mingw-w64 toolchain — rustc's GNU link lines are written for
-it. (Tried and rejected: cargo-xwin and zig cc — zig's mingw omits the
-`_Unwind_*` symbols Rust's panic unwinding needs, and both inject flags
-that trip the proc-macro issue above.)
+Build on a Windows machine with the MSVC toolchain — the only supported
+path. From the repo root, in PowerShell:
 
-```bash
-brew install mingw-w64 makensis
-rustup target add x86_64-pc-windows-gnu
-cd app
+```powershell
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+# reopen the shell so PATH picks up cargo, then:
+rustup default stable
+cd <repo>\app
+npm ci
 npm run build
-cd src-tauri
-CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
-CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
-cargo build --release --target x86_64-pc-windows-gnu -p crossfeed-app
-cd .. && npx tauri bundle --bundles nsis --target x86_64-pc-windows-gnu
-# → target/x86_64-pc-windows-gnu/release/bundle/nsis/Crossfeed_X.Y.Z_x64-setup.exe
+npx tauri build
+# → src-tauri\target\release\bundle\nsis\Crossfeed_X.Y.Z_x64-setup.exe
 ```
 
-Notes:
-
-- The result is a **MinGW (gnu runtime) build**, not the MSVC build CI
-  produces. Functionally equivalent; if a Windows user reports oddities
-  only with this installer, rebuild via CI when available.
-- `makensis` from brew is the NSIS compiler Tauri shells out to; it is
-  not needed when bundling the dmg.
-- Verify the artifacts before uploading:
-
-```bash
-file target/x86_64-pc-windows-gnu/release/crossfeed-app.exe   # PE32+ executable (GUI) x86-64
-hdiutil attach target/aarch64-apple-darwin/release/bundle/dmg/*.dmg   # mounts
-```
+Without a Windows machine available, wait for CI (or fix Actions billing)
+— cross-compiling from macOS does not yield a working installer.
 
 ## Uploading
 
