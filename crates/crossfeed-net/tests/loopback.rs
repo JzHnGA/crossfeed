@@ -8,8 +8,12 @@ use crossfeed_audio::{capture_channel, open_output, Route, ToneSource};
 use crossfeed_net::{start_receiver, start_sender, ReceiverOptions, SenderOptions};
 
 fn receiver(port: u16, code: &str) -> Result<crossfeed_net::ReceiverHandle, crossfeed_net::Error> {
+    receiver_named(port, code, "test-rx")
+}
+
+fn receiver_named(port: u16, code: &str, name: &str) -> Result<crossfeed_net::ReceiverHandle, crossfeed_net::Error> {
     start_receiver(ReceiverOptions {
-        name: "test-rx".into(),
+        name: name.into(),
         sender: SocketAddr::from(([127, 0, 0, 1], port)),
         output: None,
         strict_output: false,
@@ -151,5 +155,59 @@ fn pair_stream_and_control_over_loopback() {
     while !sender.peers().is_empty() {
         assert!(t.elapsed() < Duration::from_secs(2), "Leave not processed");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Two live receiver sessions with the same name (an app restart that
+/// re-paired from a new port before the old entry timed out, or a second
+/// instance) must show up as ONE device — in the sender's peer list and in
+/// the group digest relayed to every receiver.
+#[test]
+fn same_name_receivers_appear_once() {
+    if open_output(None).is_err() {
+        eprintln!("no audio output device; skipping");
+        return;
+    }
+    let (tx, rx) = capture_channel(48_000, 2);
+    let _tone = ToneSource::start(48_000, tx);
+    let sender = start_sender(
+        SenderOptions {
+            name: "test-tx".into(),
+            port: 0,
+            target_delay_ns: 200_000_000,
+            local_output: None,
+            local_offset_ns: 0,
+            local_gain: 0.0,
+            local_volume: 1.0,
+            advertise: false,
+            code: Some("135790".into()),
+        },
+        rx,
+    )
+    .unwrap();
+
+    let rx1 = receiver_named(sender.port, "135790", "test-rx").unwrap();
+    let _rx2 = receiver_named(sender.port, "135790", "test-rx").unwrap();
+    let t = Instant::now();
+    loop {
+        let peers = sender.peers();
+        if peers.len() == 1 && peers[0].name == "test-rx" {
+            break;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "two same-name receivers not deduped: {:?}",
+            peers.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let t = Instant::now();
+    loop {
+        let n = rx1.group().iter().filter(|d| d.name == "test-rx").count();
+        if n == 1 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "group digest lists the device {n} times");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }

@@ -264,10 +264,17 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                     last_group = Instant::now();
                     let devices: Vec<GroupDevice> = {
                         let peers = shared.peers.lock().unwrap();
-                        peers
-                            .iter()
-                            .filter(|(_, p)| p.subscribed)
-                            .filter_map(|(_, p)| p.report.clone().map(|r| GroupDevice { name: p.name.clone(), report: r }))
+                        // A receiver that re-paired from a new port (or a
+                        // second instance with the same name) sits in the map
+                        // twice until the old entry times out; relay each
+                        // name once — the freshest entry wins — so no screen
+                        // draws the device as two identical remotes.
+                        let mut live: Vec<&Peer> = peers.values().filter(|p| p.subscribed).collect();
+                        live.sort_by_key(|p| std::cmp::Reverse(p.last_seen));
+                        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+                        live.retain(|p| seen.insert(p.name.as_str()));
+                        live.iter()
+                            .filter_map(|p| p.report.clone().map(|r| GroupDevice { name: p.name.clone(), report: r }))
                             .take(GROUP_MAX_DEVICES)
                             .collect()
                     };
@@ -792,7 +799,9 @@ pub struct CalibrationOutcome {
 }
 
 impl SenderHandle {
-    /// Paired receivers (those that proved the code).
+    /// Paired receivers (those that proved the code). A device that
+    /// re-paired from a new port appears twice until its old entry times
+    /// out; each name is reported once, the freshest copy.
     pub fn peers(&self) -> Vec<PeerStatus> {
         let mut v: Vec<PeerStatus> = self
             .shared
@@ -803,6 +812,9 @@ impl SenderHandle {
             .filter(|(_, p)| p.subscribed)
             .map(|(a, p)| PeerStatus { name: p.name.clone(), addr: *a, report: p.report.clone(), last_seen_ms: p.last_seen.elapsed().as_millis() as u64 })
             .collect();
+        v.sort_by_key(|a| a.last_seen_ms);
+        let mut seen = std::collections::HashSet::new();
+        v.retain(|p| seen.insert(p.name.clone()));
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
     }

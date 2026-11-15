@@ -873,12 +873,14 @@ impl Actor {
                 // The sender relays every peer's report — including this
                 // receiver's own (it is one of the sender's peers). Entries
                 // this screen already shows as its own devices would
-                // duplicate, so skip them.
-                let own: std::collections::HashSet<&str> = v.iter().map(|d| d.name.as_str()).collect();
+                // duplicate, so skip them. A device listed twice by the
+                // sender (a re-paired receiver's stale entry, dropped by
+                // senders running this fix) is shown once as well.
+                let mut seen: std::collections::HashSet<String> = v.iter().map(|d| d.name.clone()).collect();
                 let peers = handle
                     .group()
                     .into_iter()
-                    .filter(|g| !own.contains(g.name.as_str()))
+                    .filter(|g| seen.insert(g.name.clone()))
                     .map(|g| live_device_from_report(format!("peer:{}", g.name), g.name, &g.report))
                     .collect();
                 (None, v, peers)
