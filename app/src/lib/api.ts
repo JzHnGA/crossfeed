@@ -130,7 +130,7 @@ export interface LiveStatus {
   servo: {
     enabled: boolean;
     lastRoundAgoS: number | null;
-    devices: { name: string; residualMs: number; spreadMs: number; trimMs: number }[];
+    devices: { name: string; residualMs: number; spreadMs: number; trimMs: number; recalibrate: boolean }[];
     error: string | null;
   } | null;
   local: LiveDevice | null;

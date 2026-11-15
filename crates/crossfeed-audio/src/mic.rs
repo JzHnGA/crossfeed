@@ -2,7 +2,8 @@
 //! returning a mono signal plus the capture start time on [`crate::now_ns`]'s
 //! clock (so the calibration can place the click schedule precisely).
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -57,10 +58,22 @@ pub fn capture_from(name: Option<&str>, duration: Duration) -> Result<MicCapture
     let rate = config.sample_rate;
     let ch = config.channels.max(1) as usize;
     let (tx, rx) = mpsc::channel::<Vec<f32>>();
-    let start = now_ns();
+    let fallback_start = now_ns();
+    // Anchor the recording to the hardware capture timestamp of the first
+    // delivered buffer: stream build + play take a variable few-to-tens of
+    // milliseconds, so sample 0 is NOT captured at `fallback_start`. Every
+    // device is measured with its own recording, and a per-recording anchor
+    // error turns directly into a device-to-device sync error.
+    // `StreamInstant` shares now_ns()'s clock on every platform we support.
+    let first_capture = Arc::new(AtomicI64::new(i64::MIN));
+    let fc = first_capture.clone();
     let stream = device.build_input_stream::<f32, _, _>(
         config,
-        move |data: &[f32], _| {
+        move |data: &[f32], info: &cpal::InputCallbackInfo| {
+            let capture_ns = info.timestamp().capture.as_nanos() as i64;
+            if capture_ns > 0 {
+                fc.compare_exchange(i64::MIN, capture_ns, Ordering::SeqCst, Ordering::SeqCst).ok();
+            }
             let mono: Vec<f32> = data.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
             let _ = tx.send(mono);
         },
@@ -82,5 +95,7 @@ pub fn capture_from(name: Option<&str>, duration: Duration) -> Result<MicCapture
         samples.extend_from_slice(&chunk);
     }
     samples.truncate((rate as f64 * duration.as_secs_f64() * 1.05) as usize);
-    Ok(MicCapture { samples, sample_rate: rate, start_ns: start })
+    let anchored = first_capture.load(Ordering::SeqCst);
+    let start_ns = if anchored != i64::MIN { anchored } else { fallback_start };
+    Ok(MicCapture { samples, sample_rate: rate, start_ns })
 }

@@ -147,6 +147,7 @@
                   <span class="mono">{d.name}</span>
                   <span class="num">{d.trimMs >= 0 ? "+" : ""}{d.trimMs.toFixed(1)} ms</span>
                   <span class="muted num">±{d.spreadMs.toFixed(1)}</span>
+                  {#if d.recalibrate}<span class="warn">{t("cal.recalibrate")}</span>{/if}
                 </li>
               {/each}
             </ul>
@@ -235,6 +236,7 @@
   .servo { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
   .servo li { display: flex; gap: var(--ef-space-4); align-items: baseline; padding: var(--ef-space-2); font-size: var(--ef-fs-caption); }
   .servo li + li { border-top: 1px solid var(--line); }
+  .servo .warn { color: var(--warn); }
   .servo .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .actions { display: flex; gap: var(--ef-space-3); align-items: center; }

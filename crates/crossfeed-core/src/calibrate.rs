@@ -15,20 +15,39 @@
 /// Spacing between clicks. Long enough that a Bluetooth device up to
 /// ~640 ms later than its driver reports is still matched to the right click.
 pub const CLICK_INTERVAL_S: f64 = 0.8;
-const CLICK_FREQ_HZ: f64 = 5200.0;
-const CLICK_DECAY_S: f64 = 0.006;
-const CLICK_AMP: f64 = 0.5;
+/// Log-swept chirp, 3.5 → 8 kHz. Bluetooth codecs (SBC/AAC) smear a
+/// single-frequency click's transient across MDCT frames and shift its
+/// correlation peak by milliseconds; a chirp's matched-filter peak is sharp
+/// and single-lobed, so smearing that is symmetric around the transient
+/// does not move it.
+const CHIRP_F0_HZ: f64 = 3500.0;
+const CHIRP_F1_HZ: f64 = 8000.0;
+const CHIRP_AMP: f64 = 0.5;
 /// Template length (the cross-correlation needs the full click).
 const CLICK_LEN_S: f64 = 0.03;
+/// Raised-cosine edge ramps, so the chirp starts and ends without a click
+/// of its own (and without spectral splatter the codec would smear).
+const EDGE_S: f64 = 0.004;
 
-/// The click waveform (mono), scaled to ±1.
+/// The click waveform (mono), scaled to ±1: a logarithmic sweep from
+/// [`CHIRP_F0_HZ`] to [`CHIRP_F1_HZ`] with cosine edge ramps.
 pub fn click_template(rate: u32) -> Vec<f32> {
     let n = (CLICK_LEN_S * rate as f64) as usize;
-    let w = 2.0 * std::f64::consts::PI * CLICK_FREQ_HZ;
+    let dur = CLICK_LEN_S;
+    let k = (CHIRP_F1_HZ / CHIRP_F0_HZ).ln() / dur;
+    let edge = (EDGE_S * rate as f64) as usize;
     (0..n)
         .map(|i| {
             let t = i as f64 / rate as f64;
-            (CLICK_AMP * (-t / CLICK_DECAY_S).exp() * (w * t).sin()) as f32
+            let phase = 2.0 * std::f64::consts::PI * CHIRP_F0_HZ / k * ((k * t).exp() - 1.0);
+            let ramp = if i < edge {
+                0.5 - 0.5 * (std::f64::consts::PI * i as f64 / edge as f64).cos()
+            } else if i + edge >= n {
+                0.5 - 0.5 * (std::f64::consts::PI * (n - 1 - i) as f64 / edge as f64).cos()
+            } else {
+                1.0
+            };
+            (CHIRP_AMP * ramp * phase.sin()) as f32
         })
         .collect()
 }
@@ -121,9 +140,13 @@ pub fn detect_delay(mic: &[f32], rate: u32, template: &[f32], expected_first: f6
             }
         }
         // Only clicks that clearly stand out count: a click missing from the
-        // recording would otherwise contribute a random noise position.
-        if best.0 >= floor * CLICK_SNR && best.0 >= MIN_ABS_PEAK {
-            if let Some(pos) = refine_apex(mic, &env_signed, lo, hi) {
+        // recording would otherwise contribute a random noise position. The
+        // global-peak fraction catches what the floor misses: correlated
+        // noise regularly reaches several times the median within a window,
+        // while every real click of a train lands within ~20 dB of the
+        // strongest one.
+        if best.0 >= floor * CLICK_SNR && best.0 >= MIN_ABS_PEAK && best.0 >= peak * MIN_PEAK_FRACTION {
+            if let Some(pos) = refine_apex(&env_signed, best.1) {
                 errors.push(pos - (expected_first + k as f64 * hop as f64));
             }
         }
@@ -144,63 +167,17 @@ pub fn detect_delay(mic: &[f32], rate: u32, template: &[f32], expected_first: f6
     Some((median / rate as f64, spread / rate as f64))
 }
 
-/// Sub-sample position of a click's apex within the per-click window
-/// `[lo, hi)` of the recording.
-///
-/// The correlation of a decaying sine oscillates: its absolute envelope
-/// has side lobes every half period (≈ ±4.6 samples at 5.2 kHz) within
-/// ~0.2 % of the apex, so any |max| search — on raw, smoothed, or
-/// fractional-interpolated envelopes — can lock onto the wrong lobe and
-/// bias the result by ~96 µs. The apex is found instead in three steps:
-///
-/// 1. Coarse: the click's *energy* bump (moving energy of the raw signal).
-///    A single unambiguous maximum, but only good to a couple of samples.
-/// 2. Polarity: the sign of the click's first strong excursion, so an
-///    inverted speaker is handled.
-/// 3. Fine: within `[coarse − 8, coarse + 2]` the correlation has exactly
-///    one lobe of the detected polarity (the next one is a full period
-///    away); its apex is refined by parabolic interpolation through the
-///    three samples around it — accurate to ~0.01 sample ≈ 0.2 µs.
-fn refine_apex(mic: &[f32], env_signed: &[f32], lo: usize, hi: usize) -> Option<f64> {
-    if hi <= lo + 16 || hi + 8 > mic.len() {
-        return None;
-    }
-    let mut e = (0.0f32, lo + 4);
-    for i in (lo + 4)..=(hi - 4) {
-        let s: f32 = mic[i - 4..=i + 4].iter().map(|v| v * v).sum();
-        if s > e.0 {
-            e = (s, i);
-        }
-    }
-    let coarse = e.1;
-    let peak = mic[coarse.saturating_sub(6)..=coarse + 3].iter().fold(0.0f32, |a, v| a.max(v.abs()));
-    if peak <= 0.0 {
-        return None;
-    }
-    let mut polarity = 0.0f32;
-    for i in coarse.saturating_sub(6)..=coarse + 2 {
-        if mic[i].abs() >= 0.25 * peak {
-            polarity = mic[i] + mic[i + 1];
-            break;
-        }
-    }
-    if polarity == 0.0 {
-        return None;
-    }
-    let sign = polarity.signum();
-    let wlo = coarse.saturating_sub(8);
-    let whi = (coarse + 2).min(env_signed.len() - 1);
-    let mut apex = (f32::MIN, coarse);
-    for (i, &v) in env_signed[wlo..=whi].iter().enumerate() {
-        let sv = v * sign;
-        if sv > apex.0 {
-            apex = (sv, wlo + i);
-        }
-    }
-    let p = apex.1;
+/// Sub-sample apex of a chirp's correlation peak at integer position `p` in
+/// the signed envelope. The chirp's matched-filter peak is sharp and
+/// single-lobed — no side lobes to avoid — so the peak found by the per-click
+/// search IS the apex; parabolic interpolation through the three samples
+/// around it refines it to ~0.01 sample ≈ 0.2 µs. The sign of the peak
+/// handles an inverted speaker.
+fn refine_apex(env_signed: &[f32], p: usize) -> Option<f64> {
     if p == 0 || p + 1 >= env_signed.len() {
         return Some(p as f64);
     }
+    let sign = env_signed[p].signum();
     let (y0, y1, y2) = (env_signed[p - 1] * sign, env_signed[p] * sign, env_signed[p + 1] * sign);
     let denom = y0 - 2.0 * y1 + y2;
     if denom.abs() < 1e-12 {
@@ -220,6 +197,9 @@ const EARLY_FRACTION: f64 = 0.2;
 const MIN_SNR: f32 = 8.0;
 /// Each counted click must be this many times the noise floor.
 const CLICK_SNR: f32 = 5.0;
+/// Each counted click must reach this fraction of the train's strongest
+/// click: a train's clicks arrive at comparable levels, noise does not.
+const MIN_PEAK_FRACTION: f32 = 0.1;
 /// Guard against digital silence with numerical dust.
 const MIN_ABS_PEAK: f32 = 1e-4;
 /// Counted clicks must agree with the median to within this (seconds).
@@ -314,9 +294,27 @@ mod tests {
         assert!((d - want).abs() < 2.0 / rate as f64, "got {d}, want {want}");
     }
 
-    /// Sub-sample precision: the analytic click waveform is placed at a
-    /// fractional delay (no resampling), and the interpolated peak must
-    /// recover it far below one sample (≈1 µs at 48 kHz).
+    /// Analytic chirp identical to [`click_template`], evaluated at
+    /// fractional time (for sub-sample test signals).
+    fn chirp_at(t: f64) -> f32 {
+        if !(0.0..CLICK_LEN_S).contains(&t) {
+            return 0.0;
+        }
+        let k = (CHIRP_F1_HZ / CHIRP_F0_HZ).ln() / CLICK_LEN_S;
+        let phase = 2.0 * std::f64::consts::PI * CHIRP_F0_HZ / k * ((k * t).exp() - 1.0);
+        let ramp = if t < EDGE_S {
+            0.5 - 0.5 * (std::f64::consts::PI * t / EDGE_S).cos()
+        } else if t > CLICK_LEN_S - EDGE_S {
+            0.5 - 0.5 * (std::f64::consts::PI * (CLICK_LEN_S - t) / EDGE_S).cos()
+        } else {
+            1.0
+        };
+        (CHIRP_AMP * ramp * phase.sin()) as f32
+    }
+
+    /// Sub-sample precision: the analytic chirp is placed at a fractional
+    /// delay (no resampling), and the interpolated peak must recover it far
+    /// below one sample (≈1 µs at 48 kHz).
     #[test]
     fn detects_fractional_delay_subsample() {
         let rate = 48_000u32;
@@ -324,13 +322,6 @@ mod tests {
         let delay_s = 417.4 / rate as f64; // 417.4 samples ≈ 8.7 ms
         let lead = (0.25 * rate as f64) as usize;
         let hop = (CLICK_INTERVAL_S * rate as f64) as usize;
-        let w = 2.0 * std::f64::consts::PI * CLICK_FREQ_HZ;
-        let click = |t: f64| -> f32 {
-            if !(0.0..CLICK_LEN_S).contains(&t) {
-                return 0.0;
-            }
-            (CLICK_AMP * (-t / CLICK_DECAY_S).exp() * (w * t).sin()) as f32
-        };
         let mut mic = vec![0.0f32; lead + n * hop + rate as usize / 2];
         let mut seed = 5u64;
         for v in mic.iter_mut() {
@@ -341,12 +332,43 @@ mod tests {
         for (i, v) in mic.iter_mut().enumerate() {
             let t = i as f64 / rate as f64 - start;
             for k in 0..n {
-                *v += click(t - k as f64 * CLICK_INTERVAL_S);
+                *v += chirp_at(t - k as f64 * CLICK_INTERVAL_S);
             }
         }
         let (d, spread) = detect_delay(&mic, rate, &click_template(rate), lead as f64, n).unwrap();
         assert!((d - delay_s).abs() < 0.15 / rate as f64, "got {d}, want {delay_s}");
         assert!(spread < 1e-4, "identical clicks must agree tightly: {spread}");
+    }
+
+    /// Bluetooth codecs smear a transient across MDCT frames: modelled here
+    /// as a symmetric spread (pre-echo ≈ post-echo) plus noise and 2 % gain.
+    /// The chirp's matched-filter peak must stay within a few samples —
+    /// the decaying sine this replaces drifted by whole milliseconds.
+    #[test]
+    fn survives_codec_smearing() {
+        let rate = 48_000u32;
+        let n = 6;
+        let train = click_train(rate, n);
+        let delay = (0.380 * rate as f64) as usize;
+        let lead = (0.25 * rate as f64) as usize;
+        // Symmetric smear kernel, ~0.7 ms wide (SBC/AAC-like pre/post echo).
+        let h = [0.05f32, 0.1, 0.2, 0.35, 0.5, 0.35, 0.2, 0.1, 0.05];
+        let mut mic = vec![0.0f32; train.len() + delay + lead + rate as usize];
+        let mut seed = 17u64;
+        for v in mic.iter_mut() {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            *v = ((seed >> 33) as f32 / (1u64 << 31) as f32 - 1.0) * 0.002;
+        }
+        for (i, &s) in train.iter().enumerate() {
+            for (k, &g) in h.iter().enumerate() {
+                mic[lead + delay + i + k] += s * g * 0.02;
+            }
+        }
+        let (d, spread) = detect_delay(&mic, rate, &click_template(rate), lead as f64, n).unwrap();
+        // The kernel's centroid is h.len()/2 samples past the click start.
+        let want = (delay + h.len() / 2) as f64 / rate as f64;
+        assert!((d - want).abs() < 4.0 / rate as f64, "got {d}, want {want}");
+        assert!(spread < 2.0 / rate as f64, "smeared clicks must still agree: {spread}");
     }
 
     #[test]

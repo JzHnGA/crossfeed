@@ -132,6 +132,11 @@ pub struct Report {
     pub channel: Channel,
     /// Output latency the device's driver reports, ms.
     pub output_latency_ms: f32,
+    /// Adaptive network headroom the scheduler has added to the shared
+    /// delay, ms. The sender folds this into calibration expectations;
+    /// only the direct Report carries it (the Group relay strips it, so
+    /// older receivers parse Group unchanged).
+    pub adaptive_delay_ms: f32,
     /// Output link type (`crossfeed_audio::Transport` as u8).
     pub transport: u8,
     /// Output device name (≤ 48 bytes).
@@ -154,8 +159,11 @@ pub enum Codec {
     PcmF32 = 1,
 }
 
-/// Append a [`Report`] in its fixed wire layout (see [`REPORT_LEN`]).
-fn encode_report(out: &mut Vec<u8>, r: &Report) {
+/// Append a [`Report`] in its fixed wire layout (see [`REPORT_LEN`]). With
+/// `trailing_adaptive`, four more bytes (adaptive_delay_ms) follow the output
+/// name; only the direct Report message carries them — the Group relay keeps
+/// the old stride so older receivers still parse it.
+fn encode_report_ex(out: &mut Vec<u8>, r: &Report, trailing_adaptive: bool) {
     for f in [r.sync_error_us, r.correction_ppm, r.drift_ppm, r.buffer_ms, r.clock_jitter_us, r.rtt_min_us, r.user_offset_ms] {
         out.extend_from_slice(&f.to_le_bytes());
     }
@@ -178,10 +186,16 @@ fn encode_report(out: &mut Vec<u8>, r: &Report) {
     }
     out.push(end as u8);
     out.extend_from_slice(&r.output.as_bytes()[..end]);
+    if trailing_adaptive {
+        out.extend_from_slice(&r.adaptive_delay_ms.to_le_bytes());
+    }
 }
 
 /// Parse a [`Report`] whose first byte sits at `at`; `None` when truncated.
-fn decode_report(buf: &[u8], at: usize) -> Option<Report> {
+/// With `trailing_adaptive`, read the adaptive_delay_ms appended after the
+/// output name (direct Report messages only — inside a Group the next
+/// device's bytes follow immediately and are not an adaptive field).
+fn decode_report_ex(buf: &[u8], at: usize, trailing_adaptive: bool) -> Option<Report> {
     if buf.len() < at + REPORT_LEN {
         return None;
     }
@@ -189,6 +203,13 @@ fn decode_report(buf: &[u8], at: usize) -> Option<Report> {
     let u = |i: usize| u64_at(buf, at + 28 + 8 * i);
     let out_len_at = at + 116;
     let n = *buf.get(out_len_at)? as usize;
+    // Newer senders append adaptive_delay_ms after the output name; treat it
+    // as absent (0) on shorter datagrams.
+    let adaptive_at = out_len_at + 1 + n;
+    let adaptive_delay_ms = match trailing_adaptive.then(|| buf.get(adaptive_at..adaptive_at + 4)).flatten() {
+        Some(b) => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        None => 0.0,
+    };
     Some(Report {
         sync_error_us: f(0),
         correction_ppm: f(1),
@@ -216,6 +237,7 @@ fn decode_report(buf: &[u8], at: usize) -> Option<Report> {
         output_latency_ms: f32::from_le_bytes(u32_at(buf, at + 111).to_le_bytes()),
         transport: buf[at + 115],
         output: String::from_utf8_lossy(buf.get(out_len_at + 1..out_len_at + 1 + n).unwrap_or(&[])).into_owned(),
+        adaptive_delay_ms,
     })
 }
 
@@ -392,7 +414,7 @@ impl Message {
             Message::Leave => put_common(out, KIND_LEAVE, 0),
             Message::Report { session, report: r } => {
                 put_common(out, KIND_REPORT, *session);
-                encode_report(out, r);
+                encode_report_ex(out, r, true);
             }
             Message::SetChannel { session, channel } => {
                 put_common(out, KIND_SET_CHANNEL, *session);
@@ -464,7 +486,7 @@ impl Message {
                     }
                     out.push(end as u8);
                     out.extend_from_slice(&d.name.as_bytes()[..end]);
-                    encode_report(out, &d.report);
+                    encode_report_ex(out, &d.report, false);
                 }
             }
         }
@@ -557,7 +579,7 @@ impl Message {
             }
             KIND_LEAVE => Ok(Message::Leave),
             KIND_REPORT => {
-                let report = decode_report(buf, 8).ok_or(DecodeError::TooShort)?;
+                let report = decode_report_ex(buf, 8, true).ok_or(DecodeError::TooShort)?;
                 Ok(Message::Report { session, report })
             }
             KIND_GROUP => {
@@ -569,7 +591,7 @@ impl Message {
                     let name = buf.get(at + 1..at + 1 + nl).ok_or(DecodeError::TooShort)?;
                     let name = String::from_utf8_lossy(name).into_owned();
                     let rep_at = at + 1 + nl;
-                    let report = decode_report(buf, rep_at).ok_or(DecodeError::TooShort)?;
+                    let report = decode_report_ex(buf, rep_at, false).ok_or(DecodeError::TooShort)?;
                     devices.push(GroupDevice { name, report });
                     // Past the fixed report plus its output string.
                     let out_len = *buf.get(rep_at + REPORT_LEN - 1).ok_or(DecodeError::TooShort)? as usize;
@@ -722,6 +744,7 @@ mod tests {
                     output_latency_ms: 182.5,
                     transport: 2,
                     output: "Jack’s AirPods Pro".into(),
+                    adaptive_delay_ms: 42.5,
                 },
             },
             Message::Nack { session: 7, seqs: vec![1, u32::MAX, 42] },

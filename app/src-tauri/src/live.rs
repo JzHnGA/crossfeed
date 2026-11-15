@@ -140,6 +140,9 @@ pub struct ServoDeviceStatus {
     pub residual_ms: f64,
     pub spread_ms: f64,
     pub trim_ms: f64,
+    /// The residual has stayed too large for the servo to converge on:
+    /// a full recalibration is advisable.
+    pub recalibrate: bool,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -988,6 +991,7 @@ impl Actor {
                             residual_ms: d.residual_ms,
                             spread_ms: d.spread_ms,
                             trim_ms: d.trim_ms,
+                            recalibrate: d.recalibrate,
                         })
                         .collect(),
                     error: st.error,

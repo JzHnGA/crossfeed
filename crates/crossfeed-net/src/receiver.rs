@@ -388,6 +388,7 @@ pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Repor
         output_latency_ms: 0.0,
         transport: 0,
         output: String::new(),
+        adaptive_delay_ms: s.adaptive_delay_ms as f32,
     }
 }
 
