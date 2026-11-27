@@ -5,6 +5,8 @@
 //! where ground truth is known.
 
 pub mod live;
+#[cfg(desktop)]
+mod tray;
 
 use crossfeed_core::sim::{self, DeviceConfig, NetConfig, SimConfig};
 use crossfeed_core::SyncState;
@@ -306,13 +308,43 @@ async fn live_set_delay(state: Live<'_>, ms: f64) -> Result<(), String> {
     blocking!(state, |s| s.set_delay(ms))?
 }
 
+/// The UI's language, for the menu bar / tray menu.
+#[tauri::command]
+fn set_locale(locale: String) {
+    #[cfg(desktop)]
+    tray::set_locale(&locale);
+    #[cfg(not(desktop))]
+    let _ = locale;
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let service = Arc::new(live::LiveService::new());
     let on_exit = service.clone();
-    tauri::Builder::default()
+    #[cfg(desktop)]
+    let for_tray = service.clone();
+    #[cfg(desktop)]
+    let on_close = service.clone();
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(service)
+        .manage(service);
+    #[cfg(desktop)]
+    let builder = builder
+        .setup(move |app| {
+            tray::install(app.handle(), for_tray.clone())?;
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            // During a session, closing the window only hides it: the
+            // session keeps playing and the menu bar icon brings it back.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if on_close.status().role != "idle" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        });
+    builder
         .invoke_handler(tauri::generate_handler![
             app_info,
             run_simulation,
@@ -335,14 +367,17 @@ pub fn run() {
             live_set_servo,
             live_calibrate,
             live_verify_calibration,
-            live_inputs
+            live_inputs,
+            set_locale
         ])
         .build(tauri::generate_context!())
         .expect("error while building Crossfeed")
-        .run(move |_, event| {
+        .run(move |_app, event| match event {
             // Release the capture tap so the Mac's own audio is unmuted.
-            if let tauri::RunEvent::Exit = event {
-                on_exit.stop();
-            }
+            tauri::RunEvent::Exit => on_exit.stop(),
+            // Clicking the Dock icon brings back a window hidden by close.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(_app),
+            _ => {}
         });
 }
