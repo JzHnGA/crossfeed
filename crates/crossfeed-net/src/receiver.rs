@@ -389,6 +389,7 @@ pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Repor
         transport: 0,
         output: String::new(),
         adaptive_delay_ms: s.adaptive_delay_ms as f32,
+        headroom_need_ms: s.headroom_need_ms as f32,
     }
 }
 

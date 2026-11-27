@@ -3,6 +3,7 @@
 mod live;
 mod measure;
 mod probe;
+mod synctest;
 
 pub type R = Result<(), crossfeed_audio::Error>;
 
@@ -16,7 +17,11 @@ crossfeed <command> [options]
   devices  [--wait S]                       list Crossfeed devices on the network
   send     [--source tone|system|hal] [--delay MS (200)] [--port N] [--no-local]
            [--output NAME] [--local-offset MS] [--name NAME] [--code 6DIGITS]
-                                            capture and stream; plays locally in sync
+           [--sync-test S [--mic NAME] [--sync-log FILE]]
+                                            capture and stream; plays locally in sync.
+                                            --sync-test: every S s, mute the music and
+                                            measure each device with the microphone;
+                                            prints inter-device spread and drift at exit
   receive  [--code 6DIGITS] [--sender NAME|IP:PORT] [--output NAME] [--offset MS]
            [--route stereo|left|right] [--channel stereo|left|right|mono]
            [--name NAME] [--no-recovery] [--record-clock FILE]

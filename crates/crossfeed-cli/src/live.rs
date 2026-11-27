@@ -9,6 +9,8 @@ use crossfeed_audio::{capture_channel, Capture, Route, ToneSource};
 use crossfeed_core::{ReceiverStats, SyncState};
 use crossfeed_net::{browse, device_name, start_receiver, start_sender, ReceiverOptions, Role, SenderOptions, DEFAULT_PORT};
 
+use crossfeed_net::sender::CalibrationDevice;
+
 use crate::{die, Args};
 
 type R = Result<(), crossfeed_audio::Error>;
@@ -138,9 +140,44 @@ pub fn send(a: &Args) -> R {
         let (tr, lat) = handle.local_output_info().unwrap_or_default();
         println!("local playback on: {o} ({}, {lat:.0} ms reported)", tr.label());
     }
+    let sync_every = a.str("sync-test").map(|_| a.num("sync-test", 15.0).max(5.0));
+    let mic = a.str("mic");
+    let mut sync_log = crate::synctest::Log::open(a.str("sync-log"))?;
+    let mut rounds: Vec<crate::synctest::Round> = Vec::new();
+    let mut next_round = 5.0;
+    if let Some(s) = sync_every {
+        println!("sync test: every {s:.0} s the music pauses briefly while the microphone measures each device");
+    }
     run_loop(a, |t| {
         handle.maintain();
         capture.maintain();
+        if sync_every.is_some_and(|_| t >= next_round) {
+            next_round = t + sync_every.unwrap();
+            let mut devices: Vec<CalibrationDevice> =
+                handle.peers().into_iter().map(|p| CalibrationDevice { addr: Some(p.addr), name: p.name }).collect();
+            if handle.local_output_name().is_some() {
+                devices.insert(0, CalibrationDevice { addr: None, name: name.clone() });
+            }
+            if devices.len() >= 2 {
+                match handle.verify_calibration(&devices, mic.as_deref()) {
+                    Ok(out) => {
+                        let round: crate::synctest::Round =
+                            out.into_iter().map(|o| (o.name, Some(o.measured_delay_ms).filter(|d| d.is_finite()))).collect();
+                        print!("[{t:>5.0}s] sync round:");
+                        for (n, r) in &round {
+                            match r {
+                                Some(r) => print!("  {n} {r:+.2} ms"),
+                                None => print!("  {n} not heard"),
+                            }
+                        }
+                        println!();
+                        sync_log.write(t, &round);
+                        rounds.push(round);
+                    }
+                    Err(e) => println!("[{t:>5.0}s] sync round failed: {e}"),
+                }
+            }
+        }
         let peers = handle.peers();
         print!("[{t:>5.0}s] {} receiver(s)  resent {}  delay {:.0} ms", peers.len(), handle.retransmits(), handle.target_delay_ns() as f64 / 1e6);
         let why = handle.delay_reason();
@@ -169,6 +206,9 @@ pub fn send(a: &Args) -> R {
             }
         }
     });
+    if sync_every.is_some() {
+        print!("{}", crate::synctest::summarize(&rounds));
+    }
     drop(handle);
     drop(capture);
     Ok(())

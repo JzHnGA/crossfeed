@@ -953,9 +953,28 @@ impl SenderHandle {
             p.maintain();
             self.shared.local_transport.store(p.transport() as u8, Ordering::Relaxed);
         }
-        if self.auto_delay.load(Ordering::Relaxed) {
-            self.adapt_delay();
+        self.adapt_delay();
+    }
+
+    /// Largest shared delay any device has asked for after a long network
+    /// hole (ms, absolute; 0 = none), with the device that asked. See
+    /// `Report::headroom_need_ms`.
+    fn network_need(&self) -> (f64, String) {
+        let mut need = (0.0f64, String::new());
+        if let Some(n) = &self.shared.local_net {
+            let ms = n.lock().unwrap().stats().headroom_need_ms;
+            if ms > need.0 {
+                need = (ms, self.name.clone());
+            }
         }
+        for p in self.peers() {
+            if let Some(r) = &p.report {
+                if r.headroom_need_ms as f64 > need.0 {
+                    need = (r.headroom_need_ms as f64, p.name.clone());
+                }
+            }
+        }
+        need
     }
 
     /// Auto mode: the shared delay must cover the slowest device's output
@@ -964,8 +983,15 @@ impl SenderHandle {
     /// buffer. Raises promptly, lowers with hysteresis. Latency reports
     /// are smoothed per device so a jittery driver cannot oscillate the
     /// delay (each change re-seeks every device).
+    ///
+    /// Network holes count too, in both modes: a device that had to
+    /// re-buffer after a long Wi-Fi burst asks for a larger total delay
+    /// (`network_need`), and the whole group moves to it together. Without
+    /// this the device would play late on its own — an audible echo
+    /// against the others — until its headroom decayed a minute later.
     fn adapt_delay(&self) {
         const HEADROOM_MS: f64 = 130.0;
+        let auto = self.auto_delay.load(Ordering::Relaxed);
         let mut need = (0.0f64, String::new());
         let mut consider = |name: &str, latency_ms: f64, offset_ms: f64, transport: Transport| {
             let latency_ms = self.smoothed_latency(name, latency_ms);
@@ -975,14 +1001,20 @@ impl SenderHandle {
                 need = (n, format!("{name} ({}, {latency_ms:.0} ms{trim})", transport.label()));
             }
         };
-        if let Some((t, l)) = self.local_output_info() {
-            consider(&self.name.clone(), l, self.shared.local_offset_ns.load(Ordering::Relaxed) as f64 / 1e6, t);
-        }
-        for p in self.peers() {
-            if let Some(r) = &p.report {
-                let label = if r.output.is_empty() { p.name.clone() } else { format!("{} · {}", p.name, r.output) };
-                consider(&label, r.output_latency_ms as f64, r.user_offset_ms as f64, Transport::from_u8(r.transport));
+        if auto {
+            if let Some((t, l)) = self.local_output_info() {
+                consider(&self.name.clone(), l, self.shared.local_offset_ns.load(Ordering::Relaxed) as f64 / 1e6, t);
             }
+            for p in self.peers() {
+                if let Some(r) = &p.report {
+                    let label = if r.output.is_empty() { p.name.clone() } else { format!("{} · {}", p.name, r.output) };
+                    consider(&label, r.output_latency_ms as f64, r.user_offset_ms as f64, Transport::from_u8(r.transport));
+                }
+            }
+        }
+        let (net_ms, net_who) = self.network_need();
+        if net_ms > need.0 {
+            need = (net_ms, format!("{net_who} (network re-buffer)"));
         }
         let base = self.base_delay_ns.load(Ordering::Relaxed) as f64 / 1e6;
         let want = (need.0.max(base) / 10.0).ceil() * 10.0;
