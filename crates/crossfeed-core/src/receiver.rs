@@ -115,8 +115,15 @@ pub struct ReceiverStats {
     pub dropped_packets: u64,
     pub missing_frames: u64,
     pub resyncs: u64,
-    /// Adaptive network headroom currently added to the shared delay (ms).
+    /// Adaptive network headroom this device currently plays on top of the
+    /// shared delay (ms). Zero once the sender has raised the shared delay
+    /// to cover it, so every device stays on one schedule.
     pub adaptive_delay_ms: f64,
+    /// Total shared delay this device asks the group for after a long
+    /// network hole (ms, absolute; 0 = no request). The sender raises the
+    /// shared delay to at least this, which moves every device back
+    /// together instead of leaving this one playing late on its own.
+    pub headroom_need_ms: f64,
     pub clock: ClockStats,
 }
 
@@ -133,6 +140,7 @@ impl Default for ReceiverStats {
             missing_frames: 0,
             resyncs: 0,
             adaptive_delay_ms: 0.0,
+            headroom_need_ms: 0.0,
             clock: ClockStats::default(),
         }
     }
@@ -245,8 +253,12 @@ pub struct Scheduler {
     /// Length of the hole that just ended (frames), awaiting the re-buffer
     /// decision.
     last_hole_frames: u64,
-    /// Adaptive network headroom (ns) added to the shared delay.
-    adaptive_delay_ns: i64,
+    /// Total delay (ns, absolute) this device asks the group for after a
+    /// long hole; 0 = none. Only the part above the shared delay is played
+    /// locally (see [`Scheduler::local_headroom_ns`]), so once the sender
+    /// raises the shared delay to it, this device's own extra drops to
+    /// zero without a re-seek and every device is back on one schedule.
+    need_ns: i64,
     /// Output frame index of the last re-buffer re-seek.
     last_rebuffer: i64,
     /// Output frame index of the last callback that saw missing frames.
@@ -272,7 +284,7 @@ impl Scheduler {
             plc_gain: 1.0,
             hole_run: 0,
             last_hole_frames: 0,
-            adaptive_delay_ns: 0,
+            need_ns: 0,
             last_rebuffer: i64::MIN,
             last_missing: i64::MIN,
             xfade: None,
@@ -299,6 +311,12 @@ impl Scheduler {
 
     pub fn set_target_delay_ns(&mut self, ns: i64) {
         self.cfg.target_delay_ns = ns;
+    }
+
+    /// Headroom this device plays on top of the shared delay: whatever part
+    /// of its request the shared delay does not cover yet.
+    fn local_headroom_ns(&self) -> i64 {
+        (self.need_ns - self.cfg.target_delay_ns).clamp(0, self.cfg.adaptive_cap_ns)
     }
 
     pub fn set_extra_output_latency_ns(&mut self, ns: i64) {
@@ -392,7 +410,7 @@ impl Scheduler {
             return;
         };
 
-        let delay = (self.cfg.target_delay_ns + self.cfg.user_offset_ns + self.adaptive_delay_ns) as f64;
+        let delay = (self.cfg.target_delay_ns + self.cfg.user_offset_ns + self.local_headroom_ns()) as f64;
         let target = |t_local: f64| -> f64 {
             let remote = clock.local_to_remote(t_local).unwrap();
             stream_line.inverse(remote - delay)
@@ -511,11 +529,17 @@ impl Scheduler {
         self.pos = Some(pos);
 
         // Adaptive headroom: once a hole ends, if it was long enough to
-        // hear, add its length plus a margin to the effective delay — the
-        // next callback's schedule target moves back past the resync
-        // threshold and the ordinary crossfade re-seek fires by itself, so
-        // a jittery link stutters once instead of on every burst. The
-        // headroom is given back slowly after a long clean spell.
+        // hear, ask for its length plus a margin on top of the delay this
+        // device plays at now. The request is absolute and goes to the
+        // sender (Report.headroom_need_ms), which raises the shared delay
+        // for the whole group. Until it does, this device plays the extra
+        // locally — the next callback's schedule target moves back past the
+        // resync threshold and the ordinary crossfade re-seek fires by
+        // itself, so a jittery link stutters once instead of on every burst.
+        // When the shared delay catches up, the local extra shrinks by the
+        // same amount: this device's schedule does not move, the others
+        // re-seek once to join it. The request is given back slowly after a
+        // long clean spell.
         let out_rate = self.cfg.output_rate as f64;
         let frames_ns = |f: i64| (f as f64 * 1_000_000_000.0 / out_rate) as i64;
         if missing > 0 {
@@ -524,16 +548,23 @@ impl Scheduler {
             let hole_ns = frames_ns(self.last_hole_frames as i64);
             self.last_hole_frames = 0;
             let cooldown_over = frames_ns(self.frames_rendered.saturating_sub(self.last_rebuffer)) > self.cfg.rebuffer_cooldown_ns;
-            if hole_ns >= self.cfg.rebuffer_hole_ns && cooldown_over && self.adaptive_delay_ns < self.cfg.adaptive_cap_ns {
-                self.adaptive_delay_ns = (self.adaptive_delay_ns + hole_ns + self.cfg.rebuffer_margin_ns).min(self.cfg.adaptive_cap_ns);
+            let local = self.local_headroom_ns();
+            if hole_ns >= self.cfg.rebuffer_hole_ns && cooldown_over && local < self.cfg.adaptive_cap_ns {
+                let extra = (local + hole_ns + self.cfg.rebuffer_margin_ns).min(self.cfg.adaptive_cap_ns);
+                // Whole 10 ms: the sender sets the shared delay in 10 ms
+                // steps, so a request on a step boundary is met exactly and
+                // this device does not re-seek again when it is.
+                const STEP: i64 = 10_000_000;
+                let need = self.cfg.target_delay_ns + extra;
+                self.need_ns = self.need_ns.max((need + STEP - 1).div_euclid(STEP) * STEP);
                 self.last_rebuffer = self.frames_rendered;
             }
         }
-        if missing == 0 && self.adaptive_delay_ns > 0 {
+        if missing == 0 && self.need_ns > 0 {
             let clean_ns = frames_ns(self.frames_rendered.saturating_sub(self.last_missing));
             let since_seek_ns = frames_ns(self.frames_rendered.saturating_sub(self.last_rebuffer));
             if clean_ns > self.cfg.adaptive_decay_after_ns && since_seek_ns > self.cfg.adaptive_decay_after_ns {
-                self.adaptive_delay_ns = (self.adaptive_delay_ns - self.cfg.adaptive_decay_step_ns).max(0);
+                self.need_ns = (self.need_ns - self.cfg.adaptive_decay_step_ns).max(0);
                 self.last_rebuffer = self.frames_rendered;
             }
         }
@@ -542,7 +573,8 @@ impl Scheduler {
         self.stats.correction_ppm = delta / ff_step * 1e6;
         self.stats.buffer_ms = (end - pos) / rate * 1e3;
         self.stats.missing_frames += missing;
-        self.stats.adaptive_delay_ms = self.adaptive_delay_ns as f64 / 1e6;
+        self.stats.adaptive_delay_ms = self.local_headroom_ns() as f64 / 1e6;
+        self.stats.headroom_need_ms = self.need_ns as f64 / 1e6;
         self.stats.state = if missing > 0 { SyncState::Underrun } else { SyncState::Locked };
     }
 }
@@ -747,6 +779,50 @@ mod tests {
         assert_eq!(s2.missing_frames, missing_after_first, "no new missing frames: {s2:?}");
         let s3 = live.run(200);
         assert_eq!(s3.state, SyncState::Locked, "still locked: {s3:?}");
+    }
+
+    /// Regression: after a burst, one device used to play late on its own
+    /// (up to 300 ms, for a minute or more) while the others stayed on the
+    /// shared schedule: an audible echo. Now the device asks for the larger
+    /// delay; once the sender raises the shared delay to it, that device
+    /// does not move again, the others re-seek once, and every device is
+    /// back on one schedule.
+    #[test]
+    fn burst_headroom_moves_the_whole_group() {
+        let (mut a, mut b) = (Live::new(), Live::new());
+        let both = |a: &mut Live, b: &mut Live, ticks: usize| {
+            for _ in 0..ticks {
+                a.tick();
+                b.tick();
+            }
+        };
+        both(&mut a, &mut b, 400);
+        let gap = |a: &Live, b: &Live| (a.sched.pos.unwrap() - b.sched.pos.unwrap()).abs() / RATE as f64 * 1e6;
+        assert!(gap(&a, &b) < 100.0, "aligned before: {} µs", gap(&a, &b));
+
+        // A alone loses 200 ms of audio.
+        a.deliver = false;
+        both(&mut a, &mut b, 40);
+        a.deliver = true;
+        both(&mut a, &mut b, 200);
+        let sa = a.sched.stats();
+        assert!(sa.adaptive_delay_ms > 100.0, "A plays extra headroom locally: {sa:?}");
+        let need_ns = (sa.headroom_need_ms * 1e6).round() as i64;
+        assert!(need_ns > 100_000_000 && need_ns % 10_000_000 == 0, "A asks for a whole-10 ms total: {sa:?}");
+        assert!(gap(&a, &b) > 100_000.0, "until the sender acts, A is late: {} µs", gap(&a, &b));
+
+        // The sender raises the shared delay to A's request.
+        let resyncs_a = a.sched.stats().resyncs;
+        let resyncs_b = b.sched.stats().resyncs;
+        a.sched.set_target_delay_ns(need_ns);
+        b.sched.set_target_delay_ns(need_ns);
+        both(&mut a, &mut b, 200);
+        let (sa, sb) = (a.sched.stats(), b.sched.stats());
+        assert_eq!(sa.adaptive_delay_ms, 0.0, "A's local extra is folded into the shared delay: {sa:?}");
+        assert_eq!(sa.resyncs, resyncs_a, "A does not move again: {sa:?}");
+        assert_eq!(sb.resyncs, resyncs_b + 1, "B re-seeks once to join: {sb:?}");
+        assert_eq!(sb.state, SyncState::Locked, "B locked: {sb:?}");
+        assert!(gap(&a, &b) < 100.0, "one schedule again: {} µs", gap(&a, &b));
     }
 
     /// The headroom is given back in decay steps after a long clean spell.

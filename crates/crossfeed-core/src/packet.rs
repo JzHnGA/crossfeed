@@ -137,6 +137,11 @@ pub struct Report {
     /// only the direct Report carries it (the Group relay strips it, so
     /// older receivers parse Group unchanged).
     pub adaptive_delay_ms: f32,
+    /// Total shared delay this device asks the group for after a long
+    /// network hole, ms (absolute; 0 = none). The sender raises the shared
+    /// delay to cover it. Direct Report only, after `adaptive_delay_ms`;
+    /// older receivers omit it (read as 0) and older senders ignore it.
+    pub headroom_need_ms: f32,
     /// Output link type (`crossfeed_audio::Transport` as u8).
     pub transport: u8,
     /// Output device name (≤ 48 bytes).
@@ -160,7 +165,7 @@ pub enum Codec {
 }
 
 /// Append a [`Report`] in its fixed wire layout (see [`REPORT_LEN`]). With
-/// `trailing_adaptive`, four more bytes (adaptive_delay_ms) follow the output
+/// `trailing_adaptive`, eight more bytes (adaptive_delay_ms, headroom_need_ms) follow the output
 /// name; only the direct Report message carries them — the Group relay keeps
 /// the old stride so older receivers still parse it.
 fn encode_report_ex(out: &mut Vec<u8>, r: &Report, trailing_adaptive: bool) {
@@ -188,6 +193,7 @@ fn encode_report_ex(out: &mut Vec<u8>, r: &Report, trailing_adaptive: bool) {
     out.extend_from_slice(&r.output.as_bytes()[..end]);
     if trailing_adaptive {
         out.extend_from_slice(&r.adaptive_delay_ms.to_le_bytes());
+        out.extend_from_slice(&r.headroom_need_ms.to_le_bytes());
     }
 }
 
@@ -206,10 +212,13 @@ fn decode_report_ex(buf: &[u8], at: usize, trailing_adaptive: bool) -> Option<Re
     // Newer senders append adaptive_delay_ms after the output name; treat it
     // as absent (0) on shorter datagrams.
     let adaptive_at = out_len_at + 1 + n;
-    let adaptive_delay_ms = match trailing_adaptive.then(|| buf.get(adaptive_at..adaptive_at + 4)).flatten() {
+    let trailing_f32 = |at: usize| match trailing_adaptive.then(|| buf.get(at..at + 4)).flatten() {
         Some(b) => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
         None => 0.0,
     };
+    let adaptive_delay_ms = trailing_f32(adaptive_at);
+    // Newer still: the absolute headroom request follows it.
+    let headroom_need_ms = trailing_f32(adaptive_at + 4);
     Some(Report {
         sync_error_us: f(0),
         correction_ppm: f(1),
@@ -238,6 +247,7 @@ fn decode_report_ex(buf: &[u8], at: usize, trailing_adaptive: bool) -> Option<Re
         transport: buf[at + 115],
         output: String::from_utf8_lossy(buf.get(out_len_at + 1..out_len_at + 1 + n).unwrap_or(&[])).into_owned(),
         adaptive_delay_ms,
+        headroom_need_ms,
     })
 }
 
@@ -745,6 +755,7 @@ mod tests {
                     transport: 2,
                     output: "Jack’s AirPods Pro".into(),
                     adaptive_delay_ms: 42.5,
+                    headroom_need_ms: 330.0,
                 },
             },
             Message::Nack { session: 7, seqs: vec![1, u32::MAX, 42] },
@@ -770,6 +781,21 @@ mod tests {
         ] {
             m.encode(&mut buf);
             assert_eq!(Message::decode(&buf).unwrap(), m);
+        }
+    }
+
+    /// A Report from a receiver that predates `headroom_need_ms` (or
+    /// `adaptive_delay_ms`) still decodes, with the missing fields as 0.
+    #[test]
+    fn report_without_trailing_fields_decodes() {
+        let r = Report { adaptive_delay_ms: 12.0, headroom_need_ms: 340.0, output: "spk".into(), ..Default::default() };
+        let mut buf = Vec::new();
+        Message::Report { session: 7, report: r.clone() }.encode(&mut buf);
+        for (cut, adaptive, need) in [(4, 12.0, 0.0), (8, 0.0, 0.0)] {
+            let short = &buf[..buf.len() - cut];
+            let Ok(Message::Report { report, .. }) = Message::decode(short) else { panic!("decode with {cut} bytes cut") };
+            assert_eq!((report.adaptive_delay_ms, report.headroom_need_ms), (adaptive, need));
+            assert_eq!(report.output, "spk");
         }
     }
 
