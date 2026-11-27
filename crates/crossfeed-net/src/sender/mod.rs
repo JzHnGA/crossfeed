@@ -21,6 +21,7 @@ use crate::discovery::{Advert, Role};
 use crate::level::{level, Level};
 use crate::playback::Playback;
 use crossfeed_core::spectrum::{Analyzer, Bands};
+use crossfeed_core::watermark::{masking_amplitude, Gain, Watermark};
 use crate::secure::{answer_pairing, new_code, Opener, Sealer, MAX_PAIR_ATTEMPTS};
 use crate::{sock, Error};
 
@@ -73,6 +74,8 @@ pub struct PeerStatus {
     pub addr: SocketAddr,
     pub report: Option<Report>,
     pub last_seen_ms: u64,
+    /// Code shift of the watermark this receiver plays (see `watermark`).
+    pub watermark_shift: usize,
 }
 
 struct Peer {
@@ -85,6 +88,22 @@ struct Peer {
     response: Vec<u8>,
     /// Has sent an authenticated Subscribe (i.e. the code was right).
     subscribed: bool,
+    /// Watermark slot (1..WATERMARK_SLOTS); slot 0 is the local speakers.
+    wm_slot: usize,
+}
+
+/// Devices get evenly spaced code shifts: 8 slots leave over a second of
+/// code between neighbours, far more than any delay difference. The ninth
+/// receiver onward shares a slot (its watermark is then ambiguous).
+pub const WATERMARK_SLOTS: usize = 8;
+
+fn wm_shift(slot: usize) -> usize {
+    Watermark::shift_for(slot % WATERMARK_SLOTS, WATERMARK_SLOTS)
+}
+
+/// The lowest slot no current peer holds (1-based; 0 is local).
+fn free_wm_slot(peers: &HashMap<SocketAddr, Peer>) -> usize {
+    (1..WATERMARK_SLOTS).find(|s| peers.values().all(|p| p.wm_slot != *s)).unwrap_or(1 + peers.len() % (WATERMARK_SLOTS - 1))
 }
 
 /// Recently sent audio (plaintext), for retransmission (~5 s at 5 ms packets).
@@ -122,6 +141,9 @@ struct Shared {
     servo: ServoShared,
     /// Shared room layout `(version, JSON)`; version 0 = none set yet.
     layout: Mutex<(u32, String)>,
+    /// Mark every device's stream with its own inaudible watermark
+    /// (experimental, off by default; see `docs/inaudible-watermark.md`).
+    watermark: AtomicBool,
 }
 
 /// Seal and send the current layout to every subscribed receiver.
@@ -219,6 +241,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         local_transport: AtomicU8::new(local_transport),
         servo: ServoShared::default(),
         layout: Mutex::new((0, String::new())),
+        watermark: AtomicBool::new(false),
     });
 
     let mut threads = Vec::new();
@@ -297,6 +320,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                     Message::PairResponse { nonce, spake: reply.message, confirm: reply.confirm }.encode(&mut out);
                     let _ = socket.send_to(&out, from);
                     openers.insert(from, reply.opener);
+                    let wm_slot = peers.get(&from).map(|p| p.wm_slot).unwrap_or_else(|| free_wm_slot(&peers));
                     peers.insert(
                         from,
                         Peer {
@@ -307,6 +331,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                             sealer: reply.sealer,
                             response: out.clone(),
                             subscribed: false,
+                            wm_slot,
                         },
                     );
                     continue;
@@ -407,6 +432,8 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
             let mut block = Vec::new();
             let mut packets: Vec<AudioPacket> = Vec::new();
             let (mut wire, mut sealed) = (Vec::with_capacity(1500), Vec::with_capacity(1600));
+            let watermark = Watermark::new(rate);
+            let mut wm_gain = Gain::default();
             // Click chunks whose time has not come yet (additive servo mode):
             // capture block sizes vary, so a chunk may belong to a later block.
             let mut pending_clicks: Vec<(crossfeed_audio::BlockInfo, Vec<f32>)> = Vec::new();
@@ -448,18 +475,33 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                 };
                 packets.clear();
                 packer.push(&block, info.capture_ns, &mut packets);
-                {
+                let wm_target = {
                     let mut a = shared.source.lock().unwrap();
                     if channels == 2 {
                         a.push_stereo(&block);
                     } else {
                         a.push(&block);
                     }
-                }
+                    if shared.watermark.load(Ordering::Relaxed) { masking_amplitude(&a.bands(), rate) } else { 0.0 }
+                };
                 for p in &packets {
                     Message::Audio(p.clone()).encode(&mut wire);
+                    // Watermark: each device gets the packet with its own
+                    // code shift added, at the level the music masks. The
+                    // history keeps the plain packet, so a resent packet
+                    // carries none (a short gap the detector rides over).
+                    let (g0, g1) = wm_gain.step(wm_target, p.frames(), rate);
+                    let mark = g0 > 0.0 || g1 > 0.0;
                     for (addr, peer) in shared.peers.lock().unwrap().iter().filter(|(_, p)| p.subscribed) {
-                        peer.sealer.seal(&wire, &mut sealed);
+                        if mark {
+                            let mut marked = p.clone();
+                            watermark.add(&mut marked.samples, channels as usize, p.first_sample, wm_shift(peer.wm_slot), g0, g1);
+                            Message::Audio(marked).encode(&mut sealed);
+                            let plain = std::mem::take(&mut sealed);
+                            peer.sealer.seal(&plain, &mut sealed);
+                        } else {
+                            peer.sealer.seal(&wire, &mut sealed);
+                        }
                         let _ = socket.send_to(&sealed, addr);
                     }
                     {
@@ -475,7 +517,13 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                         }
                     }
                     if let Some(n) = &local_net {
-                        n.lock().unwrap().on_audio(p);
+                        if mark {
+                            let mut marked = p.clone();
+                            watermark.add(&mut marked.samples, channels as usize, p.first_sample, wm_shift(0), g0, g1);
+                            n.lock().unwrap().on_audio(&marked);
+                        } else {
+                            n.lock().unwrap().on_audio(p);
+                        }
                     }
                 }
             }
@@ -614,13 +662,35 @@ impl SenderHandle {
             .unwrap()
             .iter()
             .filter(|(_, p)| p.subscribed)
-            .map(|(a, p)| PeerStatus { name: p.name.clone(), addr: *a, report: p.report.clone(), last_seen_ms: p.last_seen.elapsed().as_millis() as u64 })
+            .map(|(a, p)| PeerStatus {
+                name: p.name.clone(),
+                addr: *a,
+                report: p.report.clone(),
+                last_seen_ms: p.last_seen.elapsed().as_millis() as u64,
+                watermark_shift: wm_shift(p.wm_slot),
+            })
             .collect();
         v.sort_by_key(|a| a.last_seen_ms);
         let mut seen = std::collections::HashSet::new();
         v.retain(|p| seen.insert(p.name.clone()));
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
+    }
+
+    /// Turn the inaudible watermark on or off (experimental, off by
+    /// default). Each device's stream gets its own code shift, at a level
+    /// the music masks; in silence it fades out by itself.
+    pub fn set_watermark(&self, on: bool) {
+        self.shared.watermark.store(on, Ordering::Relaxed);
+    }
+
+    pub fn watermark_enabled(&self) -> bool {
+        self.shared.watermark.load(Ordering::Relaxed)
+    }
+
+    /// Code shift of the watermark on this machine's own speakers.
+    pub fn local_watermark_shift(&self) -> usize {
+        wm_shift(0)
     }
 
     /// Packets resent in answer to NACKs.
@@ -788,6 +858,16 @@ impl Drop for SenderHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watermark_slots_are_distinct_and_reused() {
+        assert_eq!(wm_shift(0), 0);
+        let shifts: std::collections::HashSet<usize> = (0..WATERMARK_SLOTS).map(wm_shift).collect();
+        assert_eq!(shifts.len(), WATERMARK_SLOTS);
+        // Spacing between neighbours is over a second of code.
+        let spacing_s = wm_shift(1) as f64 / crossfeed_core::watermark::CHIP_RATE as f64;
+        assert!(spacing_s > 1.0, "{spacing_s}");
+    }
 
     #[test]
     fn mix_clicks_aligns_by_timestamp() {

@@ -140,6 +140,11 @@ pub fn send(a: &Args) -> R {
         let (tr, lat) = handle.local_output_info().unwrap_or_default();
         println!("local playback on: {o} ({}, {lat:.0} ms reported)", tr.label());
     }
+    if a.has("watermark") {
+        handle.set_watermark(true);
+        let shifts: Vec<String> = handle.peers().iter().map(|p| format!("{} {}", p.name, p.watermark_shift)).collect();
+        println!("watermark on (experimental): local shift {}{}", handle.local_watermark_shift(), if shifts.is_empty() { String::new() } else { format!(", {}", shifts.join(", ")) });
+    }
     let sync_every = a.str("sync-test").map(|_| a.num("sync-test", 15.0).max(5.0));
     let mic = a.str("mic");
     let mut sync_log = crate::synctest::Log::open(a.str("sync-log"))?;

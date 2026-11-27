@@ -1,6 +1,7 @@
-//! Inaudible watermark, milestone M1 of `docs/inaudible-watermark.md`:
-//! the code, the modulator and the detector, offline only. Nothing here is
-//! wired into playback yet.
+//! Inaudible watermark (`docs/inaudible-watermark.md`). M1: the code, the
+//! modulator and the detector. M2: the level that keeps it masked by the
+//! music ([`masking_amplitude`], [`Gain`]) and [`Watermark::add`], which
+//! the sender uses to mark each device's stream with its own shift.
 //!
 //! Every device plays the same long m-sequence, each at its own cyclic
 //! shift, BPSK-modulated onto a 12 kHz carrier at 3.84 kchip/s (energy in
@@ -17,6 +18,8 @@
 //! by up to a tenth of a grid step).
 
 use std::f64::consts::TAU;
+
+use crate::spectrum::{band_db, band_range_hz, Bands, BANDS};
 
 /// Length of the code: a 15-bit maximal-length sequence.
 pub const CODE_LEN: usize = (1 << 15) - 1;
@@ -36,6 +39,67 @@ pub fn m_sequence() -> Vec<f32> {
             if out == 1 { 1.0 } else { -1.0 }
         })
         .collect()
+}
+
+/// Hard ceiling for the watermark's amplitude, whatever the music does
+/// (−24 dBFS): the last wall if the masking estimate is wrong.
+pub const MAX_AMPLITUDE: f32 = 0.063;
+/// How far under the music's strongest high-band component the whole
+/// watermark sits. Conservative on purpose: the watermark's energy is
+/// spread over ~7.7 kHz while the music peak is one component, so the real
+/// margin per frequency is far larger. M4's listening tests tune this.
+pub const MASK_MARGIN_DB: f64 = 10.0;
+/// Below this music level in the watermark's band (dBFS peak) there is
+/// nothing to hide behind: the watermark switches off and silence stays
+/// silent.
+pub const GATE_DB: f64 = -55.0;
+
+/// Allowed watermark amplitude for music with this spectrum: the strongest
+/// band overlapping 8–16 kHz, minus [`MASK_MARGIN_DB`], capped at
+/// [`MAX_AMPLITUDE`]; 0 when that band is under [`GATE_DB`].
+pub fn masking_amplitude(bands: &Bands, sample_rate: u32) -> f32 {
+    let (lo, hi) = ((CARRIER_HZ - 2 * CHIP_RATE) as f64, (CARRIER_HZ + 2 * CHIP_RATE) as f64);
+    let peak_db = (0..BANDS)
+        .filter(|&b| {
+            let (f0, f1) = band_range_hz(b, sample_rate);
+            f1 > lo && f0 < hi
+        })
+        .map(|b| band_db(bands[b]))
+        .fold(f64::NEG_INFINITY, f64::max);
+    if peak_db.is_nan() || peak_db < GATE_DB {
+        return 0.0;
+    }
+    (10f64.powf((peak_db - MASK_MARGIN_DB) / 20.0) as f32).min(MAX_AMPLITUDE)
+}
+
+/// Smooths the allowed amplitude so the watermark fades instead of
+/// stepping (a step is an audible click). Falls fast, rises slowly.
+#[derive(Clone, Debug, Default)]
+pub struct Gain {
+    current: f32,
+}
+
+impl Gain {
+    /// Time constants: rising (s) and falling (s).
+    const RISE_S: f32 = 0.5;
+    const FALL_S: f32 = 0.05;
+
+    /// Advance by `frames` toward `target`; returns the gain at the start
+    /// and end of those frames, for a linear ramp across them.
+    pub fn step(&mut self, target: f32, frames: usize, sample_rate: u32) -> (f32, f32) {
+        let start = self.current;
+        let tau = if target > start { Self::RISE_S } else { Self::FALL_S };
+        let k = (frames as f32 / (tau * sample_rate as f32)).min(1.0);
+        self.current = start + (target - start) * k;
+        if self.current < 1e-6 {
+            self.current = 0.0;
+        }
+        (start, self.current)
+    }
+
+    pub fn current(&self) -> f32 {
+        self.current
+    }
 }
 
 /// Generator and detector for one sample rate.
@@ -97,6 +161,25 @@ impl Watermark {
         for (i, o) in out.iter_mut().enumerate() {
             let n = pos as i64 + i as i64;
             *o = self.chip(n as f64, shift) * self.carrier_phase(n).cos() as f32;
+        }
+    }
+
+    /// Add the watermark at `shift` to interleaved `samples` (every
+    /// channel gets the same signal), stream position `pos` of the first
+    /// frame, with the amplitude ramping linearly from `g0` to `g1`.
+    pub fn add(&self, samples: &mut [f32], channels: usize, pos: u64, shift: usize, g0: f32, g1: f32) {
+        let ch = channels.max(1);
+        let frames = samples.len() / ch;
+        if frames == 0 || (g0 == 0.0 && g1 == 0.0) {
+            return;
+        }
+        let step = (g1 - g0) / frames as f32;
+        for (i, frame) in samples.chunks_exact_mut(ch).enumerate() {
+            let n = pos as i64 + i as i64;
+            let w = (g0 + step * i as f32) * self.chip(n as f64, shift) * self.carrier_phase(n).cos() as f32;
+            for x in frame {
+                *x += w;
+            }
         }
     }
 
@@ -240,6 +323,95 @@ mod tests {
         wm.render(1_000_003, 123, &mut out);
         for (i, &o) in out.iter().enumerate() {
             assert!((o - wm.sample_at((1_000_003 + i) as f64, 123)).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn masking_follows_the_high_band() {
+        let mut bands = [0u8; BANDS];
+        assert_eq!(masking_amplitude(&bands, 48_000), 0.0, "silence stays silent");
+        // Loud bass only: nothing up high to hide behind.
+        bands[3] = 250;
+        assert_eq!(masking_amplitude(&bands, 48_000), 0.0);
+        // Cymbals at −30 dBFS peak around 10 kHz: −40 dBFS allowed.
+        let b10k = (0..BANDS).find(|&b| band_range_hz(b, 48_000).1 > 10_000.0).unwrap();
+        bands[b10k] = ((72.0 - 30.0) / 72.0 * 255.0f64).round() as u8;
+        let a = masking_amplitude(&bands, 48_000);
+        assert!((20.0 * a.log10() - -40.0).abs() < 0.5, "{a}");
+        // Very loud high band: capped at −24 dBFS.
+        bands[b10k] = 255;
+        assert_eq!(masking_amplitude(&bands, 48_000), MAX_AMPLITUDE);
+    }
+
+    #[test]
+    fn gain_ramps_without_steps() {
+        let mut g = Gain::default();
+        let mut last = 0.0;
+        // 1.5 s of 5 ms packets: three rise time constants.
+        for _ in 0..300 {
+            let (a, b) = g.step(0.05, 240, 48_000);
+            assert_eq!(a, last, "each ramp starts where the last ended");
+            assert!(b >= a && b <= 0.05);
+            last = b;
+        }
+        assert!(g.current() > 0.04, "{}", g.current());
+        // Music stops: the watermark is gone within ~0.2 s.
+        for _ in 0..40 {
+            let (a, _) = g.step(0.0, 240, 48_000);
+            last = a;
+        }
+        assert!(g.current() < 1e-3 && last < 0.005, "{}", g.current());
+    }
+
+    #[test]
+    fn add_matches_render_and_respects_zero_gain() {
+        let wm = Watermark::new(48_000);
+        let mut stereo = vec![0.25f32; 2 * 100];
+        wm.add(&mut stereo, 2, 777, 9, 0.0, 0.0);
+        assert!(stereo.iter().all(|&x| x == 0.25));
+        wm.add(&mut stereo, 2, 777, 9, 0.5, 0.5);
+        let mut mono = vec![0.0; 100];
+        wm.render(777, 9, &mut mono);
+        for (i, f) in stereo.chunks_exact(2).enumerate() {
+            assert!((f[0] - 0.25 - 0.5 * mono[i]).abs() < 1e-5 && f[0] == f[1]);
+        }
+    }
+
+    /// The sender's path end to end: music with real high-frequency
+    /// content, the level from its spectrum, two devices marked with their
+    /// own shifts via `add`, heard through one mic at different delays.
+    #[test]
+    fn embedded_at_masked_level_is_still_found() {
+        let rate = 48_000u32;
+        let wm = Watermark::new(rate);
+        let mut rng = Rng::new(3);
+        // "Music": white noise, −20 dBFS rms, so its high band is busy.
+        let len = 2 * rate as usize;
+        let music: Vec<f32> = (0..len).map(|_| rng.normal(0.1) as f32).collect();
+        let mut an = crate::spectrum::Analyzer::new(rate);
+        an.push(&music[..4096]);
+        let amp = masking_amplitude(&an.bands(), rate);
+        assert!(amp > 0.0 && amp <= MAX_AMPLITUDE, "{amp}");
+        let shifts = [Watermark::shift_for(1, 8), Watermark::shift_for(2, 8)];
+        let delays = [300usize, 1700usize];
+        let mut mic = vec![0.0f32; len];
+        for (k, (&shift, &d)) in shifts.iter().zip(&delays).enumerate() {
+            let mut dev = music.clone();
+            let mut gain = Gain { current: amp };
+            for (c, chunk) in dev.chunks_mut(240).enumerate() {
+                let (g0, g1) = gain.step(amp, chunk.len(), rate);
+                wm.add(chunk, 1, (c * 240) as u64, shift, g0, g1);
+            }
+            // Each device reaches the mic at its own delay, half level.
+            for i in d..len {
+                mic[i] += 0.5 * dev[i - d] * if k == 0 { 1.0 } else { 0.8 };
+            }
+        }
+        let start = rate as i64 / 2; // skip the first half second
+        let bb = wm.baseband(&mic[start as usize..start as usize + rate as usize], start);
+        for (&shift, &d) in shifts.iter().zip(&delays) {
+            let p = wm.detect(&bb, start, shift, 0.0, 0.1 * rate as f64).unwrap();
+            assert!((p.delay - d as f64).abs() < 2.4, "shift {shift}: {p:?} want {d}");
         }
     }
 }

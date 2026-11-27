@@ -58,6 +58,20 @@ pub struct Analyzer {
     window: Vec<f64>,
 }
 
+/// Frequency range `(lo, hi)` in Hz of band `b` at this sample rate (the
+/// same split [`Analyzer::bands`] uses).
+pub fn band_range_hz(b: usize, sample_rate: u32) -> (f64, f64) {
+    let hi = HI_HZ.min(sample_rate as f64 / 2.0 * 0.95);
+    let ratio = (hi / LO_HZ).powf(1.0 / BANDS as f64);
+    let f0 = LO_HZ * ratio.powi(b as i32);
+    (f0, f0 * ratio)
+}
+
+/// A band byte back to its peak level in dBFS (0 = floor or quieter).
+pub fn band_db(v: u8) -> f64 {
+    FLOOR_DB + v as f64 / 255.0 * -FLOOR_DB
+}
+
 impl Analyzer {
     pub fn new(sample_rate: u32) -> Self {
         let window = (0..N).map(|i| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (N - 1) as f64).cos()).collect();
