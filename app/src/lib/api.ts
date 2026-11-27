@@ -62,6 +62,11 @@ export class NotInTauriError extends Error {}
 
 export const inApp = (): boolean => isTauri();
 
+/** Tell the app shell the UI language, for the menu bar / tray menu. */
+export function setNativeLocale(locale: string) {
+  if (inApp()) invoke("set_locale", { locale }).catch(() => {});
+}
+
 export async function appInfo(): Promise<AppInfo | null> {
   if (!inApp()) return null;
   return invoke<AppInfo>("app_info");

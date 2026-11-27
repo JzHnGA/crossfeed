@@ -1,5 +1,6 @@
 // Minimal i18n: English default, Simplified Chinese optional.
 // Section labels render bilingually ("// 会话 Session") via `crumb()`.
+import { setNativeLocale } from "./api";
 
 export type Locale = "en" | "zh";
 
@@ -430,6 +431,7 @@ export function setLocale(locale: Locale) {
   i18n.locale = locale;
   localStorage.setItem("crossfeed.locale", locale);
   document.documentElement.lang = locale === "zh" ? "zh-Hans" : "en";
+  setNativeLocale(locale);
 }
 
 export function t(key: Key): string {
