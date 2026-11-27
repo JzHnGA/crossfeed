@@ -5,6 +5,7 @@
   import { t, crumb, i18n, setLocale } from "./lib/i18n.svelte";
   import { appInfo, type AppInfo } from "./lib/api";
   import { session } from "./lib/session.svelte";
+  import { live } from "./lib/live.svelte";
   import { startRiso } from "./lib/riso.svelte";
 
   type Screen = "session" | "calibration";
@@ -32,10 +33,16 @@
     return startRiso();
   });
 
-  const tabs: { id: Screen; key: "nav.session" | "nav.calibration"; locked?: boolean }[] = [
+  const allTabs: { id: Screen; key: "nav.session" | "nav.calibration"; locked?: boolean }[] = [
     { id: "session", key: "nav.session" },
     { id: "calibration", key: "nav.calibration" },
   ];
+  // Calibration is run by the sender, so a receive-only device (iOS) does
+  // not show it.
+  let tabs = $derived(live.canSend ? allTabs : allTabs.filter((tab) => tab.id !== "calibration"));
+  $effect(() => {
+    if (!live.canSend && screen === "calibration") screen = "session";
+  });
 
   function toast(msg: string) {
     timers.forEach(clearTimeout);
@@ -45,7 +52,7 @@
     timers = [setTimeout(() => (noticeOut = true), 280 + 2000), setTimeout(() => (notice = null), 280 + 2000 + 160)];
   }
 
-  function go(id: (typeof tabs)[number]["id"], locked?: boolean) {
+  function go(id: Screen, locked?: boolean) {
     if (locked) {
       toast(t("nav.lockedReason"));
       return;

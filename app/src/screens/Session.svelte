@@ -20,6 +20,10 @@
   import { room, setSpatial, setChoice, resetLayout, effectiveChannel, sessionRoster, type ChannelChoice } from "../lib/room.svelte";
 
   let isLive = $derived(session.mode === "live");
+  // A receive-only device (iOS) has no use for the simulator: always live.
+  $effect(() => {
+    if (!live.canSend && session.mode !== "live") session.mode = "live";
+  });
   $effect(() => {
     localStorage.setItem("crossfeed.mode", session.mode);
     if (isLive) {
@@ -121,7 +125,7 @@
     !isLive ? t("live.simSender") : status?.role === "receiver" ? (status.senderName ?? "") : (status?.name ?? ""),
   );
   let emptyTitle = $derived(isLive ? t("live.idleTitle") : t("stage.empty"));
-  let emptyHelp = $derived(isLive ? t("live.idleHelp") : t("stage.emptyHelp"));
+  let emptyHelp = $derived(isLive ? t(live.canSend ? "live.idleHelp" : "live.idleHelpReceive") : t("stage.emptyHelp"));
   let bandSubtitle = $derived(
     isLive
       ? status?.role === "sender"
@@ -161,13 +165,15 @@
   });
 </script>
 
-<div class="session">
+<div class="session" class:join-first={!live.canSend && (status?.role ?? "idle") === "idle"}>
   <!-- ── Relay rail ── -->
   <aside class="rail" aria-label={t("relay.title")}>
-    <div class="seg modes" role="tablist" aria-label={t("mode.label")}>
-      <button role="tab" aria-selected={isLive} class:on={isLive} onclick={() => (session.mode = "live")}>{t("mode.live")}</button>
-      <button role="tab" aria-selected={!isLive} class:on={!isLive} onclick={() => (session.mode = "sim")}>{t("mode.simulation")}</button>
-    </div>
+    {#if live.canSend}
+      <div class="seg modes" role="tablist" aria-label={t("mode.label")}>
+        <button role="tab" aria-selected={isLive} class:on={isLive} onclick={() => (session.mode = "live")}>{t("mode.live")}</button>
+        <button role="tab" aria-selected={!isLive} class:on={!isLive} onclick={() => (session.mode = "sim")}>{t("mode.simulation")}</button>
+      </div>
+    {/if}
 
     {#if isLive}
       <RelayLive />
@@ -524,5 +530,8 @@
     .detail { order: 3; display: flex; }
     .rail { order: 4; position: static; max-height: none; border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
     .primary { position: sticky; bottom: var(--ef-space-3); }
+    /* Receive-only and not yet joined: joining is the only thing to do, so
+       the relay panel comes first. */
+    .join-first .rail { order: 0; border-top: 0; border-bottom: 1px solid var(--line); }
   }
 </style>
