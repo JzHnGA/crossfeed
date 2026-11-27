@@ -111,6 +111,35 @@ pub trait Capture: Send {
     }
 }
 
+/// Notices that the machine slept (or the process was otherwise frozen):
+/// the wall clock jumped further between two [`ResumeWatch::check`] calls
+/// than the caller's loop ever waits. Captures call it from `maintain`,
+/// which the session runs every few hundred ms, so a gap of several seconds
+/// means nothing ran in between. After a sleep a WASAPI loopback stream
+/// usually neither errors nor delivers again, so this is the only signal.
+pub struct ResumeWatch {
+    last: std::sync::Mutex<Option<std::time::SystemTime>>,
+    gap: std::time::Duration,
+}
+
+impl ResumeWatch {
+    pub fn new(gap: std::time::Duration) -> Self {
+        Self { last: std::sync::Mutex::new(None), gap }
+    }
+
+    /// True once after each gap longer than the threshold.
+    pub fn check(&self) -> bool {
+        self.check_at(std::time::SystemTime::now())
+    }
+
+    fn check_at(&self, now: std::time::SystemTime) -> bool {
+        let mut last = self.last.lock().unwrap();
+        let prev = last.replace(now);
+        // A clock set backwards reads as an error here: not a sleep.
+        prev.and_then(|p| now.duration_since(p).ok()).is_some_and(|d| d > self.gap)
+    }
+}
+
 /// Test signal clocked exactly by [`now_ns`]: the simulator's multitone
 /// with a 5.2 kHz click every 250 ms. Timestamps are perfect, so any error
 /// measured downstream belongs to the network/sync/playback path.
@@ -165,5 +194,22 @@ impl Drop for ToneSource {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResumeWatch;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn resume_watch_fires_once_per_gap() {
+        let w = ResumeWatch::new(Duration::from_secs(5));
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        assert!(!w.check_at(t0), "first call has nothing to compare");
+        assert!(!w.check_at(t0 + Duration::from_millis(300)));
+        assert!(w.check_at(t0 + Duration::from_secs(60)), "a minute asleep");
+        assert!(!w.check_at(t0 + Duration::from_millis(60_300)), "only once");
+        assert!(!w.check_at(t0), "clock set back is not a sleep");
     }
 }
