@@ -186,6 +186,8 @@ async function checkPlatform() {
   if (platformChecked) return;
   platformChecked = true;
   const info = await import("./api").then((m) => m.appInfo()).catch(() => null);
+  // Lets CSS pick platform type sizes (see tokens.css, iOS Dynamic Type).
+  if (info?.os) document.documentElement.dataset.os = info.os;
   if (info?.os === "ios" || info?.os === "android") {
     live.canSend = false;
     live.tab = "receive";
