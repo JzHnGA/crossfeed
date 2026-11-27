@@ -82,6 +82,23 @@
   --ef-scale-press: 0.985;
 }
 
+/* iOS: the desktop sizes (10–14 px) read too small on a phone and ignore the
+   reader's text size. `-apple-system-body` makes 1rem the Dynamic Type body
+   size (17 pt at the default setting), so every size below follows the
+   setting in Settings › Display & Brightness › Text Size. Nothing goes under
+   11 pt at the default size. */
+:root[data-os="ios"] {
+  font: -apple-system-body; /* size only: the brand face stays */
+  font-family: var(--ef-font-ui);
+  --ef-fs-micro: 0.6875rem; /* 11 pt */
+  --ef-fs-eyebrow: 0.75rem; /* 12 pt */
+  --ef-fs-caption: 0.8125rem; /* 13 pt, iOS footnote */
+  --ef-fs-field: 0.9375rem; /* 15 pt, iOS subheadline */
+  --ef-fs-body: 1rem; /* 17 pt, iOS body */
+  --ef-fs-title: 1.25rem; /* 20 pt */
+  --ef-fs-heading: 1.625rem; /* 26 pt */
+}
+
 /* ═════════════ ROLE TOKENS — DARK (default) ═════════════ */
 :root {
   color-scheme: dark;

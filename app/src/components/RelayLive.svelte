@@ -213,24 +213,26 @@
 {/if}
 
 {#if !live.notTauri}
-  {#if role === "idle"}
-    {#if live.tab === "send"}
-      <button class="btn go big primary" onclick={() => startSend(session.targetDelayMs)} disabled={live.busy} aria-busy={live.busy}>
-        <span aria-hidden="true">▶</span>
-        {live.busy ? t("live.starting") : t("live.start")}
-      </button>
+  <div class="primary-bar">
+    {#if role === "idle"}
+      {#if live.tab === "send"}
+        <button class="btn go big primary" onclick={() => startSend(session.targetDelayMs)} disabled={live.busy} aria-busy={live.busy}>
+          <span aria-hidden="true">▶</span>
+          {live.busy ? t("live.starting") : t("live.start")}
+        </button>
+      {:else}
+        <button class="btn go big primary" onclick={join} disabled={live.busy || !canJoin} aria-busy={live.busy}>
+          <span aria-hidden="true">▶</span>
+          {live.busy ? t("live.joining") : t("live.join")}
+        </button>
+      {/if}
     {:else}
-      <button class="btn go big primary" onclick={join} disabled={live.busy || !canJoin} aria-busy={live.busy}>
-        <span aria-hidden="true">▶</span>
-        {live.busy ? t("live.joining") : t("live.join")}
+      <button class="btn go big primary" onclick={stop} disabled={live.busy}>
+        <span aria-hidden="true">■</span>
+        {role === "sender" ? t("live.stop") : t("live.leave")}
       </button>
     {/if}
-  {:else}
-    <button class="btn go big primary" onclick={stop} disabled={live.busy}>
-      <span aria-hidden="true">■</span>
-      {role === "sender" ? t("live.stop") : t("live.leave")}
-    </button>
-  {/if}
+  </div>
 {/if}
 
 <style>
@@ -304,6 +306,20 @@
   .x-name .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hint { margin: 0; font-size: var(--ef-fs-caption); color: var(--text); line-height: 1.5; white-space: normal; overflow-wrap: anywhere; border-left: var(--ef-accent-bar) solid var(--warn); padding-left: var(--ef-space-2); }
 
-  .primary { margin-top: auto; width: 100%; }
-  @media (max-width: 760px) { .primary { position: sticky; bottom: var(--ef-space-3); } }
+  .primary-bar { margin-top: auto; }
+  .primary { width: 100%; }
+  /* On narrow screens the button stays in reach, on an opaque bar so it
+     never sits over the text it scrolls past. */
+  @media (max-width: 760px) {
+    .primary-bar {
+      position: sticky;
+      bottom: 0;
+      z-index: 1;
+      margin-inline: calc(-1 * var(--ef-space-3));
+      padding: var(--ef-space-3);
+      padding-bottom: max(var(--ef-space-3), env(safe-area-inset-bottom));
+      background: var(--surface-panel);
+      border-top: 1px solid var(--line);
+    }
+  }
 </style>

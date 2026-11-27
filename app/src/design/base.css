@@ -346,8 +346,12 @@ input {
 .btn:active:not(:disabled) {
   transform: translateY(1px);
 }
-.btn:disabled {
-  opacity: 0.5;
+/* Disabled is drawn opaque, not faded, so nothing behind shows through. */
+.btn:disabled,
+.btn.go:disabled {
+  --fill: var(--surface-raised);
+  --fill-text: var(--text-muted);
+  border-color: var(--line-strong);
   cursor: not-allowed;
 }
 .btn.go {
