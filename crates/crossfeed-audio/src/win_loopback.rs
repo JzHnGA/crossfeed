@@ -13,6 +13,11 @@
 //! error callback sets [`Loopback::failed`], and [`Loopback::maintain`]
 //! (called every few hundred ms by the session) rebuilds the stream into the
 //! same sample channel, so the sender thread never notices.
+//!
+//! After the machine sleeps, the stream usually neither errors nor delivers
+//! again. A [`ResumeWatch`] notices the gap and `maintain` rebuilds then too.
+//! A rebuild that fails (the device is often not back yet right after
+//! resume) is retried every second until it succeeds.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,10 +25,13 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
+use crate::capture::ResumeWatch;
 use crate::{capture_channel, CaptureRx, CaptureTx, Error};
 
 /// How often `maintain` may poll the default output / failure flag.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// A gap this long between `maintain` calls means the machine slept.
+const SLEEP_GAP: Duration = Duration::from_secs(5);
 
 pub struct Loopback {
     state: Mutex<State>,
@@ -34,6 +42,7 @@ pub struct Loopback {
     failed: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
     last_watch: Mutex<Instant>,
+    resume: ResumeWatch,
 }
 
 struct State {
@@ -84,6 +93,7 @@ impl Loopback {
             failed: Arc::new(AtomicBool::new(false)),
             last_error: Arc::new(Mutex::new(None)),
             last_watch: Mutex::new(Instant::now()),
+            resume: ResumeWatch::new(SLEEP_GAP),
         };
         let stream = lb.build(&device)?;
         stream.play()?;
@@ -182,7 +192,14 @@ impl crate::Capture for Loopback {
     }
 
     fn maintain(&self) {
-        {
+        // Checked on every call, before the throttle, so the gap is measured
+        // between real calls.
+        let woke = self.resume.check();
+        if woke {
+            eprintln!("machine resumed from sleep: rebuilding capture");
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        if !woke {
             let mut lw = self.last_watch.lock().unwrap();
             if lw.elapsed() < WATCH_EVERY {
                 return;
@@ -201,6 +218,10 @@ impl crate::Capture for Loopback {
                 "the default output changed to \"{name}\" — apps no longer play into CABLE Input, \
                  so capture is silent. Set \"CABLE Input\" as the default playback device again."
             ));
+            // Keep a pending rebuild (error or resume) for when it comes back.
+            if failed {
+                self.failed.store(true, Ordering::Relaxed);
+            }
             return;
         }
 
@@ -209,7 +230,12 @@ impl crate::Capture for Loopback {
         if failed || default_changed {
             match self.rebuild() {
                 Ok(()) => *self.last_error.lock().unwrap() = None,
-                Err(e) => *self.last_error.lock().unwrap() = Some(e.to_string()),
+                Err(e) => {
+                    *self.last_error.lock().unwrap() = Some(e.to_string());
+                    // Try again on the next watch tick rather than leaving
+                    // a dead stream in place.
+                    self.failed.store(true, Ordering::Relaxed);
+                }
             }
         } else {
             // Healthy and the default is still the cable: clear any earlier

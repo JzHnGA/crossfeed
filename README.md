@@ -59,9 +59,9 @@ docs/design             The UI style guide this app follows
    fit by >100 ms three times in a row reset it from the sender side too
    (re-lock in ~1–2 s instead of up to 64 s). The sender keeps a departed
    receiver's session keys for 30 minutes, so a woken receiver resumes
-   without pairing again. Known limit: on Windows the loopback capture
-   stream is not restarted after a sleep — if the sender slept, restart the
-   session on the sender.
+   without pairing again. A Windows sender rebuilds its loopback capture
+   when it wakes (a gap of more than 5 s between maintenance ticks), retrying
+   every second until the audio device is back.
 
 ## Measured accuracy (simulator)
 
