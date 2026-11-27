@@ -112,7 +112,13 @@ real sockets, 200 ms delay):
 
 First Mac ↔ Windows test over Wi-Fi (before recovery): locked in ~3 s both
 ways, engine-estimated error mostly within ±40 µs; dropouts came from Wi-Fi
-bursts of up to ~280 ms. If a network has outages that long, use `--delay 350`. Cross-machine numbers (Wi-Fi, Windows) come next.
+bursts of up to ~280 ms. If a network has outages that long, use `--delay 350`. Cross-machine numbers (Wi-Fi, Windows) come next: run
+`crossfeed send --sync-test 15 --seconds 1800` with the receivers paired and a
+microphone on the sender. Every 15 s the music pauses for a few seconds while
+each device plays a chirp train; at the end it prints the inter-device spread
+at the microphone (includes the acoustic path, ≈ 2.9 ms per metre, so keep the
+mic about equally far from every speaker) and each device's drift over the run
+(independent of where the mic stands).
 
 ## Using the CLI
 
@@ -128,6 +134,7 @@ $B receive --code 123456        # join the only sender (or --sender NAME / IP:PO
 $B receive --offset -4.2        # manual trim in ms (positive = later)
 $B receive --test-outage-ms 150 # simulate Wi-Fi outages to see recovery work
 $B measure                      # silent end-to-end sync test (macOS)
+$B send --sync-test 15 --sync-log sync.csv   # real cross-device sync, measured with the mic
 ```
 
 **Sender's own speakers.** The sender plays the stream too, through the same
