@@ -301,11 +301,13 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                         }
                     }
                 }
-                let Ok((n, from)) = socket.recv_from(&mut buf) else {
+                // t2 is the kernel's arrival stamp where there is one: this
+                // loop also relays group state, decrypts and takes locks, and
+                // time a request waits behind that is not network delay.
+                let Ok((n, from, t2)) = crate::sock::recv_stamped(&socket, &mut buf) else {
                     prune(&shared, &mut openers, &mut stale);
                     continue;
                 };
-                let t2 = now_ns();
                 let dgram = &buf[..n];
 
                 if !is_sealed(dgram) {
