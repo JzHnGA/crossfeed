@@ -126,6 +126,32 @@
   );
   let emptyTitle = $derived(isLive ? t("live.idleTitle") : t("stage.empty"));
   let emptyHelp = $derived(isLive ? t(live.canSend ? "live.idleHelp" : "live.idleHelpReceive") : t("stage.emptyHelp"));
+  // First run: numbered steps on the empty stage until a session has run
+  // once on this device.
+  const ONBOARDED = "crossfeed.onboarded";
+  let onboarded = $state(readOnboarded());
+  function readOnboarded() {
+    try {
+      return localStorage.getItem(ONBOARDED) === "1";
+    } catch {
+      return false;
+    }
+  }
+  $effect(() => {
+    if (!onboarded && (status?.role ?? "idle") !== "idle") {
+      onboarded = true;
+      try {
+        localStorage.setItem(ONBOARDED, "1");
+      } catch {}
+    }
+  });
+  let emptySteps = $derived(
+    !isLive || onboarded
+      ? []
+      : live.canSend
+        ? [t("onboard.send"), t("onboard.join"), t("onboard.calibrate")]
+        : [t("onboard.send"), t("onboard.joinHere")],
+  );
   let bandSubtitle = $derived(
     isLive
       ? status?.role === "sender"
@@ -250,6 +276,7 @@
       onchannels={(m) => (posChannel = m)}
       {emptyTitle}
       {emptyHelp}
+      {emptySteps}
       onselect={select}
     />
   </section>
