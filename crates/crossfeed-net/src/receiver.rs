@@ -198,7 +198,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         saved.restore();
                     }
                 }
-                let (n, from) = match socket.recv_from(&mut buf) {
+                let (n, from, t4) = match crate::sock::recv_stamped(&socket, &mut buf) {
                     Ok(v) => v,
                     Err(e) => {
                         if e.kind() == std::io::ErrorKind::ConnectionReset {
@@ -212,7 +212,6 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         continue;
                     }
                 };
-                let t4 = now_ns();
                 if from != sender {
                     continue;
                 }
