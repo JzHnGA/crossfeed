@@ -28,11 +28,13 @@
     senderKey?: string | null;
     emptyTitle: string;
     emptyHelp: string;
+    /** First run: numbered steps shown under the empty-stage text. */
+    emptySteps?: string[];
     onselect: (key: string) => void;
     /** Channel each device would get from its position (by device name). */
     onchannels?: (byName: Record<string, number>) => void;
   }
-  let { devices, ghosts = [], selected, stale, senderName, remoteSender = false, showSender = true, liveBars = false, senderKey = null, emptyTitle, emptyHelp, onselect, onchannels }: Props = $props();
+  let { devices, ghosts = [], selected, stale, senderName, remoteSender = false, showSender = true, liveBars = false, senderKey = null, emptyTitle, emptyHelp, emptySteps = [], onselect, onchannels }: Props = $props();
   let selIndex = $derived(devices.findIndex((d) => d.key === selected));
 
   /** Every card on stage: live devices first, then read-only ghosts. */
@@ -300,6 +302,11 @@
     <div class="empty hatch" style:left="{rxDefault - NODE}px">
       <p class="empty-title">{emptyTitle}</p>
       <p class="empty-help">{emptyHelp}</p>
+      {#if emptySteps.length}
+        <ol class="empty-steps">
+          {#each emptySteps as step}<li>{step}</li>{/each}
+        </ol>
+      {/if}
     </div>
   {/if}
 
@@ -565,6 +572,8 @@
   .empty-title, .empty-help { background: var(--surface-base); padding: 2px 6px; }
   .empty-title { display: inline-block; margin: 0 0 4px; color: var(--text-strong); font-size: var(--ef-fs-title); font-weight: var(--ef-fw-bold); }
   .empty-help { margin: 0; color: var(--text-muted); }
+  .empty-steps { margin: var(--ef-space-3) 0 0; padding: 6px 6px 6px 26px; background: var(--surface-base); color: var(--text); font-size: var(--ef-fs-caption); line-height: 1.5; display: flex; flex-direction: column; gap: 4px; }
+  .empty-steps li::marker { color: var(--text-strong); font-weight: var(--ef-fw-bold); }
 
   .ghost {
     position: absolute;
