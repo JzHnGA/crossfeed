@@ -4,6 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../app"
 npm run build
+# Keep the iOS bundle version in step with the app version (Settings and
+# the App Store show it; it was stuck at the template's 0.1.0).
+VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+perl -pi -e "s/(CFBundle(?:ShortVersionString|Version): \"?)[0-9.]+/\${1}$VERSION/" src-tauri/gen/apple/project.yml
+perl -0pi -e "s#(<key>CFBundle(?:ShortVersionString|Version)</key>\s*<string>)[0-9.]+#\${1}$VERSION#g" src-tauri/gen/apple/crossfeed-app_iOS/Info.plist
 rm -rf src-tauri/gen/apple/assets
 mkdir -p src-tauri/gen/apple/assets
 cp -R dist/. src-tauri/gen/apple/assets/
