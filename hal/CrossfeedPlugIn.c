@@ -18,10 +18,21 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <errno.h>
 
 // Localhost endpoint the Crossfeed "HAL source" listens on.
 #define kCrossfeedPort 47801
 #define kPacketMagic 0x4C484658  // "X F H L" little-endian
+// Control datagram from the app back to the driver, on the same socket:
+// magic(4) | latency_frames(4). The app resends it every second.
+#define kControlMagic 0x43484658 // "X F H C" little-endian
+// No control datagram for this long → Crossfeed stopped; report 0 again.
+#define kControlStaleSeconds 5
+// Ignore changes smaller than this (5 ms) so players are not told to
+// re-sync for jitter. Crossfeed moves its delay in 10 ms steps.
+#define kLatencyMinChangeFrames 240
+// Sample frames between two zero timestamps (the HAL's clock ticks).
+#define kZeroTimeStampPeriod 16384
 
 #define kObjectID_Device 2
 #define kObjectID_Stream 3
@@ -50,8 +61,18 @@ static float gRingR[kRingFrames];
 static volatile UInt64 gRingWrite = 0;
 
 static UInt32 gBufferFrameSize = 512;
-static Float64 gZeroTimeSampleTime = 0.0;
-static UInt64 gZeroTimeHostTime = 0;
+// Clock: anchored at StartIO, advanced one period at a time in
+// GetZeroTimeStamp from the host clock (the same scheme as BlackHole).
+static UInt64 gAnchorHostTime = 0;
+static UInt64 gZeroTimeCycles = 0;
+static Float64 gHostTicksPerFrame = 0.0;
+
+// End-to-end delay Crossfeed adds between this device and the speakers,
+// in frames. Reported as kAudioDevicePropertyLatency so players (AVFoundation,
+// browsers, mpv/IINA…) hold their video back by the same amount — the
+// AirPlay model. Written by the control thread, read by the HAL.
+static volatile UInt32 gLatencyFrames = 0;
+static UInt64 gLastControlHostTime = 0;
 
 // UDP capture socket + timebase.
 static int gSocket = -1;
@@ -86,6 +107,7 @@ static Boolean HasProperty(AudioServerPlugInDriverRef driver, AudioObjectID id, 
                 || a->mSelector == kAudioDevicePropertyBufferFrameSize
                 || a->mSelector == kAudioDevicePropertyLatency
                 || a->mSelector == kAudioDevicePropertySafetyOffset
+                || a->mSelector == kAudioDevicePropertyZeroTimeStampPeriod
                 || a->mSelector == kAudioDevicePropertyClockDomain
                 || a->mSelector == kAudioDevicePropertyDeviceCanBeDefaultDevice
                 || a->mSelector == kAudioDevicePropertyIsHidden;
@@ -94,6 +116,7 @@ static Boolean HasProperty(AudioServerPlugInDriverRef driver, AudioObjectID id, 
                 || a->mSelector == kAudioStreamPropertyDirection
                 || a->mSelector == kAudioStreamPropertyIsActive
                 || a->mSelector == kAudioStreamPropertyStartingChannel
+                || a->mSelector == kAudioStreamPropertyLatency
                 || a->mSelector == kAudioStreamPropertyVirtualFormat
                 || a->mSelector == kAudioStreamPropertyAvailableVirtualFormats;
         default:
@@ -128,12 +151,14 @@ static OSStatus GetPropertyDataSize(AudioServerPlugInDriverRef driver, AudioObje
         case kAudioStreamPropertyIsActive:
         case kAudioStreamPropertyDirection:
         case kAudioStreamPropertyStartingChannel:
+        case kAudioStreamPropertyLatency:
+        case kAudioDevicePropertyLatency:
+        case kAudioDevicePropertySafetyOffset:
+        case kAudioDevicePropertyZeroTimeStampPeriod:
             *outSize = sizeof(UInt32); return noErr;
         case kAudioDevicePropertyStreamConfiguration:
             *outSize = (UInt32)(offsetof(AudioBufferList, mBuffers) + sizeof(AudioBuffer)); return noErr;
         case kAudioDevicePropertyNominalSampleRate:
-        case kAudioDevicePropertyLatency:
-        case kAudioDevicePropertySafetyOffset:
             *outSize = sizeof(Float64); return noErr;
         case kAudioDevicePropertyAvailableNominalSampleRates:
             *outSize = sizeof(AudioValueRange); return noErr;
@@ -150,7 +175,7 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
                                 UInt32 inSize, UInt32* outSize, void* out) {
     (void)qsize; (void)qdata;
     UInt32 one = 1, zero = 0;
-    Float64 rate = gFormat.mSampleRate, flat = 0.0;
+    Float64 rate = gFormat.mSampleRate;
     AudioValueRange range = { 48000.0, 48000.0 };
 
     switch (a->mSelector) {
@@ -195,8 +220,15 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
         case kAudioDevicePropertyBufferFrameSize:
             *(UInt32*)out = gBufferFrameSize; *outSize = sizeof(UInt32); return noErr;
         case kAudioDevicePropertyLatency:
+            // Only the output side carries Crossfeed's delay; the device has
+            // no input scope.
+            *(UInt32*)out = (a->mScope == kAudioObjectPropertyScopeInput) ? 0 : gLatencyFrames;
+            *outSize = sizeof(UInt32); return noErr;
         case kAudioDevicePropertySafetyOffset:
-            *(Float64*)out = flat; *outSize = sizeof(Float64); return noErr;
+        case kAudioStreamPropertyLatency:
+            *(UInt32*)out = zero; *outSize = sizeof(UInt32); return noErr;
+        case kAudioDevicePropertyZeroTimeStampPeriod:
+            *(UInt32*)out = kZeroTimeStampPeriod; *outSize = sizeof(UInt32); return noErr;
         case kAudioDevicePropertyClockDomain:
             *(UInt32*)out = zero; *outSize = sizeof(UInt32); return noErr;
         case kAudioStreamPropertyDirection:
@@ -249,6 +281,60 @@ static HRESULT QueryInterface(void* driver, REFIID uuid, LPVOID* outInterface) {
 static ULONG AddRef(void* driver) { return ++gRefCount; }
 static ULONG Release(void* driver) { return --gRefCount; }
 
+// ===================================================================
+#pragma mark - Latency control
+
+static UInt64 HostSeconds(UInt64 seconds) {
+    return seconds * 1000000000ull * gTimebase.denom / gTimebase.numer;
+}
+
+static void SetLatencyFrames(UInt32 frames) {
+    UInt32 cur = gLatencyFrames;
+    UInt32 diff = frames > cur ? frames - cur : cur - frames;
+    // Always pass a change to or from 0 (start / stop), filter the rest.
+    if (diff == 0 || (diff < kLatencyMinChangeFrames && frames != 0 && cur != 0)) return;
+    gLatencyFrames = frames;
+    if (gHost != NULL) {
+        AudioObjectPropertyAddress addr[2] = {
+            { kAudioDevicePropertyLatency, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+            { kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain },
+        };
+        gHost->PropertiesChanged(gHost, kObjectID_Device, 2, addr);
+    }
+}
+
+// Reads control datagrams the app sends back on the capture socket. The
+// socket is connected to the app's port, so only it can reach us here.
+static void* ControlThread(void* arg) {
+    (void)arg;
+    UInt8 buf[64];
+    for (;;) {
+        ssize_t n = recv(gSocket, buf, sizeof(buf), 0);
+        if (n >= 8) {
+            UInt32 magic, frames;
+            memcpy(&magic, buf, 4);
+            memcpy(&frames, buf + 4, 4);
+            if (magic == kControlMagic) {
+                if (frames > 48000 * 5) frames = 48000 * 5; // sanity cap: 5 s
+                gLastControlHostTime = mach_absolute_time();
+                SetLatencyFrames(frames);
+            }
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            // Quiet second: say hello so the app learns our address (and
+            // can send the latency) before any app plays to the device.
+            UInt32 hello = kControlMagic;
+            send(gSocket, &hello, sizeof(hello), 0);
+        } else if (n < 0 && errno != EINTR) {
+            // ECONNREFUSED while the app is not listening: back off.
+            usleep(500 * 1000);
+        }
+        if (gLatencyFrames != 0 && mach_absolute_time() - gLastControlHostTime > HostSeconds(kControlStaleSeconds)) {
+            SetLatencyFrames(0);
+        }
+    }
+    return NULL;
+}
+
 static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef host) {
     gHost = (AudioServerPlugInHostInterface*)host;
     gDeviceName = MakeStr("Crossfeed");
@@ -268,6 +354,12 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
         addr.sin_port = htons(kCrossfeedPort);
         inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
         connect(gSocket, (struct sockaddr*)&addr, sizeof(addr));
+        // recv() in the control thread wakes at least once a second so a
+        // stale latency is cleared even when the app has gone away.
+        struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
+        setsockopt(gSocket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        pthread_t th;
+        if (pthread_create(&th, NULL, ControlThread, NULL) == 0) pthread_detach(th);
     }
     return noErr;
 }
@@ -286,8 +378,9 @@ static OSStatus AbortDeviceConfigurationChange(AudioServerPlugInDriverRef driver
 
 static OSStatus StartIO(AudioServerPlugInDriverRef driver, AudioObjectID id, UInt32 clientID) {
     pthread_mutex_lock(&gMutex);
-    gZeroTimeSampleTime = 0.0;
-    gZeroTimeHostTime = mach_absolute_time();
+    gHostTicksPerFrame = (1e9 / gFormat.mSampleRate) * (Float64)gTimebase.denom / (Float64)gTimebase.numer;
+    gAnchorHostTime = mach_absolute_time();
+    gZeroTimeCycles = 0;
     pthread_mutex_unlock(&gMutex);
     return noErr;
 }
@@ -296,10 +389,18 @@ static OSStatus StopIO(AudioServerPlugInDriverRef driver, AudioObjectID id, UInt
 
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef driver, AudioObjectID id, UInt32 clientID,
                              Float64* sampleTime, UInt64* hostTime, UInt64* seed) {
+    // Advance the clock one period at a time as host time passes it; the
+    // HAL interpolates in between. A timestamp that never moves (the old
+    // stub) leaves the HAL without a running clock.
     pthread_mutex_lock(&gMutex);
-    *sampleTime = gZeroTimeSampleTime;
-    *hostTime = gZeroTimeHostTime;
-    *seed = 0;
+    Float64 ticksPerPeriod = gHostTicksPerFrame * kZeroTimeStampPeriod;
+    UInt64 now = mach_absolute_time();
+    while (gAnchorHostTime + (UInt64)((gZeroTimeCycles + 1) * ticksPerPeriod) <= now) {
+        gZeroTimeCycles++;
+    }
+    *sampleTime = (Float64)(gZeroTimeCycles * kZeroTimeStampPeriod);
+    *hostTime = gAnchorHostTime + (UInt64)(gZeroTimeCycles * ticksPerPeriod);
+    *seed = 1;
     pthread_mutex_unlock(&gMutex);
     return noErr;
 }
@@ -333,9 +434,11 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID i
 
         // Map the output sample time to host ticks for a sample-accurate
         // capture timestamp, then convert to nanoseconds.
+        // The HAL presents these frames at mOutputTime + kAudioDevicePropertyLatency;
+        // Crossfeed's own scheduler supplies that latency, so the capture
+        // timestamp is mOutputTime itself.
         pthread_mutex_lock(&gMutex);
-        Float64 delta = cycleInfo->mOutputTime.mSampleTime - gZeroTimeSampleTime;
-        UInt64 hostTicks = gZeroTimeHostTime + (UInt64)(delta * cycleInfo->mDeviceHostTicksPerFrame);
+        UInt64 hostTicks = gAnchorHostTime + (UInt64)(cycleInfo->mOutputTime.mSampleTime * cycleInfo->mDeviceHostTicksPerFrame);
         pthread_mutex_unlock(&gMutex);
         UInt64 hostNs = hostTicks * gTimebase.numer / gTimebase.denom;
 

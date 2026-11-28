@@ -78,6 +78,12 @@
       <p class="help">{t("delay.autoHelp")}</p>
     {/if}
   </div>
+  <!-- Lip sync: the delay a video player on this computer must match. -->
+  <div class="field">
+    <span class="label">{t("video.label")}</span>
+    <Readout value={String(Math.round(live.status.videoDelayMs))} unit="ms" size="md" />
+    <p class="help">{live.status.videoDelayReported ? t("video.reported") : t("video.manual").replace("{ms}", String(Math.round(live.status.videoDelayMs)))}</p>
+  </div>
   <!-- This computer's further outputs (e.g. a Bluetooth speaker), in sync
        like any other device; the sending computer can drive them too. -->
   {#if extras.length || choosable.length}

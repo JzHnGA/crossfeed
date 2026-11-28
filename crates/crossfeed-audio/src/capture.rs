@@ -104,6 +104,15 @@ pub trait Capture: Send {
     /// Called every few hundred ms by the session owner: rebuild the stream
     /// after errors or device changes. Default: nothing to maintain.
     fn maintain(&self) {}
+    /// Tell the source how long after capture its audio is actually heard
+    /// (Crossfeed's end-to-end delay), so it can report that to the OS as
+    /// output latency and video players hold their picture back to match.
+    /// Default: the source has no way to report it.
+    fn set_presentation_latency_ns(&self, _ns: i64) {}
+    /// True if [`Capture::set_presentation_latency_ns`] reaches the OS.
+    fn reports_presentation_latency(&self) -> bool {
+        false
+    }
     /// Last runtime error worth showing the user (stream died, capture
     /// device went away, …); `None` when healthy.
     fn last_error(&self) -> Option<String> {
