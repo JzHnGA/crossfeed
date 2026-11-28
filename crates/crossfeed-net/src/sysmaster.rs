@@ -1,13 +1,15 @@
-//! Master volume as each device's real (OS) output volume.
+//! A device's volume as its real (OS) output volume.
 //!
-//! Crossfeed's per-device slider is a gain on the stream; the master volume
-//! instead drives the volume slider of the operating system for the output
-//! the device plays on (CoreAudio on macOS, the endpoint volume on Windows),
-//! so master 100 % means the speaker really plays at 100 %. An output
-//! without an OS volume control (or iOS) gets the master as gain instead.
+//! The volume the app sends a device (its slider × the master) sets the
+//! operating system's volume of the output it plays on (CoreAudio on macOS,
+//! the endpoint volume on Windows), so 100 % means the speaker really plays
+//! at 100 % and the OS volume slider moves with it. The stream itself then
+//! plays at full scale. An output without an OS volume control (or iOS)
+//! applies the volume as gain on the stream instead.
 //!
-//! The OS volume each output had before Crossfeed first touched it is put
-//! back when the session ends.
+//! Mute stays a gain of 0 and leaves the OS volume alone. The OS volume each
+//! output had before Crossfeed first touched it is put back when the session
+//! ends.
 
 use crossfeed_audio::sysvol::{self, SavedVolume};
 
@@ -15,9 +17,6 @@ use crate::level::Level;
 
 #[derive(Default)]
 pub struct SysMaster {
-    /// Master level asked for; `None` until the app sets one, so a session
-    /// with an older app leaves the OS volume alone.
-    want: Option<f32>,
     /// `(output name as reported by playback, level)` last applied.
     applied: Option<(String, f32)>,
     /// Original OS volume of every output we changed.
@@ -27,16 +26,12 @@ pub struct SysMaster {
 }
 
 impl SysMaster {
-    pub fn set(&mut self, level: f32) {
-        self.want = Some(if level.is_finite() { level.clamp(0.0, 1.0) } else { 1.0 });
-    }
-
     /// Bring the output called `output` (empty = system default) to the
-    /// wanted level. Cheap when nothing changed, so it can run every tick;
-    /// a change of output re-applies the level on the new device.
+    /// level's volume. Cheap when nothing changed, so it can run every tick;
+    /// a change of output re-applies the volume on the new device.
     pub fn sync(&mut self, output: &str, lvl: &Level) {
-        let Some(want) = self.want else { return };
-        if self.paused || self.applied.as_ref().is_some_and(|(n, l)| n == output && *l == want) {
+        let want = lvl.volume();
+        if self.paused || lvl.muted() || self.applied.as_ref().is_some_and(|(n, l)| n == output && *l == want) {
             return;
         }
         let name = if output.is_empty() { crossfeed_audio::default_output_name().unwrap_or_default() } else { output.to_string() };
@@ -45,13 +40,12 @@ impl SysMaster {
                 self.saved.push(s);
             }
         }
-        let os = sysvol::set_level(&name, want);
-        lvl.set_master(if os { 1.0 } else { want });
+        lvl.set_os_volume(sysvol::set_level(&name, want));
         self.applied = Some((output.to_string(), want));
     }
 
     /// Calibration boost on (`true`) / off. While on, `sync` leaves the OS
-    /// volume alone; afterwards the master level is applied again.
+    /// volume alone; afterwards the volume is applied again.
     pub fn pause(&mut self, on: bool) {
         self.paused = on;
         if !on {
@@ -81,21 +75,23 @@ mod tests {
 
     #[test]
     fn falls_back_to_gain_without_os_volume() {
-        // No such device: the OS volume cannot be set, so the master
-        // becomes gain on the stream.
-        let (l, _w) = level(48_000, 1.0, false, 1.0);
+        // No such device: the OS volume cannot be set, so the volume stays
+        // gain on the stream.
+        let (l, mut w) = level(48_000, 0.5, false, 1.0);
         let mut m = SysMaster::default();
         m.sync("no such output", &l);
-        assert_eq!(l.master(), 1.0, "nothing applied before the app sets a level");
-        m.set(0.4);
-        m.sync("no such output", &l);
-        assert!((l.master() - 0.4).abs() < 1e-6);
-        m.pause(true);
-        m.set(0.7);
-        m.sync("no such output", &l);
-        assert!((l.master() - 0.4).abs() < 1e-6, "paused during calibration");
-        m.pause(false);
-        m.sync("no such output", &l);
-        assert!((l.master() - 0.7).abs() < 1e-6);
+        assert!(!l.os_volume());
+        let mut buf = vec![1.0f32; 2];
+        w.process(&mut buf);
+        assert!((buf[0] - 0.25).abs() < 1e-6, "{buf:?}");
+        // With the OS carrying the volume the stream is not attenuated.
+        l.set_os_volume(true);
+        let mut buf = vec![1.0f32; 2];
+        w.process(&mut buf);
+        assert!((buf[0] - 1.0).abs() < 1e-6, "{buf:?}");
+        l.set(0.8, true);
+        let mut buf = vec![1.0f32; 2];
+        w.process(&mut buf);
+        assert_eq!(buf[0], 0.0, "mute still silences");
     }
 }

@@ -79,8 +79,6 @@ pub const MAX_LAYOUT_BYTES: usize = 1200;
 const KIND_GROUP: u8 = 18;
 /// sender → receiver: 2×2 output matrix (room / surround mode).
 const KIND_SET_MIX: u8 = 19;
-/// sender → receiver: master volume as the device's OS output volume.
-const KIND_SET_SYS_VOLUME: u8 = 20;
 /// Devices per group digest: keeps the datagram under [`MAX_DATAGRAM`]
 /// even with maximal names (a report is [`REPORT_LEN`] bytes, a name ≤ 64).
 pub const GROUP_MAX_DEVICES: usize = 7;
@@ -313,10 +311,6 @@ pub enum Message {
     /// Calibration: raise the receiver's OS output volume to 100 % (`on`),
     /// or put it back as it was (`!on`).
     SysBoost { session: u32, on: bool },
-    /// Master volume: set the receiver's OS output volume to `level`
-    /// (0–1, unmuted). A device without an OS volume control applies it
-    /// as gain instead. Receivers that predate it ignore the unknown kind.
-    SetSysVolume { session: u32, level: f32 },
     /// The room layout (positions, listener, channel choices) as an opaque
     /// JSON document the apps understand. Sender → receiver: the current
     /// shared copy, `version` increasing with every change. Receiver →
@@ -453,10 +447,6 @@ impl Message {
             Message::SysBoost { session, on } => {
                 put_common(out, KIND_SYS_BOOST, *session);
                 out.push(*on as u8);
-            }
-            Message::SetSysVolume { session, level } => {
-                put_common(out, KIND_SET_SYS_VOLUME, *session);
-                out.extend_from_slice(&level.to_le_bytes());
             }
             Message::Layout { session, version, json } => {
                 put_common(out, KIND_LAYOUT, *session);
@@ -648,12 +638,6 @@ impl Message {
                 let on = *buf.get(8).ok_or(DecodeError::TooShort)?;
                 Ok(Message::SysBoost { session, on: on != 0 })
             }
-            KIND_SET_SYS_VOLUME => {
-                if buf.len() < COMMON_LEN + 4 {
-                    return Err(DecodeError::TooShort);
-                }
-                Ok(Message::SetSysVolume { session, level: f32::from_bits(u32_at(buf, 8)) })
-            }
             KIND_LAYOUT => {
                 if buf.len() < COMMON_LEN + 6 {
                     return Err(DecodeError::TooShort);
@@ -803,7 +787,6 @@ mod tests {
             Message::SetMix { session: 7, m: [0.8, -0.25, 0.0, 1.0] },
             Message::SysBoost { session: 7, on: true },
             Message::SysBoost { session: 7, on: false },
-            Message::SetSysVolume { session: 7, level: 0.65 },
             Message::Layout { session: 7, version: 42, json: r#"{"pos":{"客厅":{"x":0.5,"y":0.25}}}"#.into() },
             Message::Group {
                 session: 7,

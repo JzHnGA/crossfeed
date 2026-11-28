@@ -251,12 +251,6 @@ async fn live_set_volume(state: Live<'_>, id: String, volume: f32, muted: bool) 
     blocking!(state, |s| s.set_volume(id, volume, muted))?
 }
 
-/// Master volume: the device's OS output volume (0–1).
-#[tauri::command]
-async fn live_set_sys_volume(state: Live<'_>, id: String, level: f32) -> Result<(), String> {
-    blocking!(state, |s| s.set_sys_volume(id, level))?
-}
-
 #[tauri::command]
 fn live_set_av_trim(ms: f64) {
     live::set_av_trim_ms(ms);
@@ -394,7 +388,6 @@ pub fn run() {
             live_set_offset,
             live_set_delay,
             live_set_volume,
-            live_set_sys_volume,
             live_set_channel,
             live_set_mix,
             live_set_av_trim,

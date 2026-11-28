@@ -64,8 +64,10 @@ pub struct ReceiverHandle {
     /// Shared room layout last received from the sender.
     layout: Arc<Mutex<(u32, String)>>,
     level: Arc<Level>,
-    /// Master volume on this output's OS volume.
-    sys: Arc<Mutex<SysMaster>>,
+    /// The volume on this output's OS volume. Held so the original OS
+    /// volume is restored only after the threads (and a calibration boost)
+    /// have finished.
+    _sys: Arc<Mutex<SysMaster>>,
     threads: Vec<JoinHandle<()>>,
     socket: UdpSocket,
     sender: SocketAddr,
@@ -258,7 +260,6 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                             *l = (version, json);
                         }
                     }
-                    Ok(Message::SetSysVolume { level, .. }) => sys.lock().unwrap().set(level),
                     Ok(Message::SysBoost { on: true, .. }) if boosted.is_none() => {
                         sys.lock().unwrap().pause(true);
                         let name = meta.lock().unwrap().name.clone();
@@ -332,8 +333,8 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     last_sub = Instant::now() - SUBSCRIBE_INTERVAL;
                 }
                 last_tick = now;
-                // Master volume onto the OS volume of whatever output plays
-                // now (re-applied when the output changes).
+                // Volume onto the OS volume of whatever output plays now
+                // (re-applied when it changes or the output changes).
                 {
                     let output = meta.lock().unwrap().name.clone();
                     sys.lock().unwrap().sync(&output, &lvl);
@@ -370,7 +371,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, sender_gone, group, layout, level: lvl, sys, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, sender_gone, group, layout, level: lvl, _sys: sys, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
@@ -446,13 +447,6 @@ impl ReceiverHandle {
         self.level.set(volume, muted);
     }
 
-    /// Master volume: this output's OS volume (gain if it has none).
-    pub fn set_sys_volume(&self, level: f32) {
-        let output = self.output_name();
-        let mut sys = self.sys.lock().unwrap();
-        sys.set(level);
-        sys.sync(&output, &self.level);
-    }
 
     /// Keep the output alive across device changes; call every few 100 ms.
     pub fn maintain(&self) {
