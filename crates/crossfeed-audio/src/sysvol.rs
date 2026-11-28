@@ -39,6 +39,22 @@ pub fn boost(name: &str) -> Option<SavedVolume> {
     Some(SavedVolume { name: name.to_string(), level, muted })
 }
 
+/// The OS volume and mute of the output called `name` right now, to put
+/// back later with [`SavedVolume::restore`].
+pub fn save(name: &str) -> Option<SavedVolume> {
+    if name.is_empty() {
+        return None;
+    }
+    let (level, muted) = imp::get(name)?;
+    Some(SavedVolume { name: name.to_string(), level, muted })
+}
+
+/// Set the OS volume of the output called `name` to `level` (0–1) and
+/// unmute it. False if the device has no OS volume control.
+pub fn set_level(name: &str, level: f32) -> bool {
+    !name.is_empty() && imp::set(name, level, false)
+}
+
 #[cfg(windows)]
 mod imp {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;

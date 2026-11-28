@@ -209,6 +209,8 @@ export const liveApi = {
   status: async () => (need(), invoke<LiveStatus>("live_status")),
   setOffset: async (id: string, ms: number) => (need(), invoke<void>("live_set_offset", { id, ms })),
   setVolume: async (id: string, volume: number, muted: boolean) => (need(), invoke<void>("live_set_volume", { id, volume, muted })),
+  /** Master volume: the device's real (OS) output volume, 0–1. */
+  setSysVolume: async (id: string, level: number) => (need(), invoke<void>("live_set_sys_volume", { id, level })),
   setChannel: async (id: string, channel: number) => (need(), invoke<void>("live_set_channel", { id, channel })),
   /** Room surround: `[ll, lr, rl, rr]` output matrix for one device. */
   setMix: async (id: string, mix: [number, number, number, number]) => (need(), invoke<void>("live_set_mix", { id, mix })),

@@ -10,6 +10,7 @@ pub mod receiver;
 pub mod secure;
 pub mod sender;
 mod sock;
+pub mod sysmaster;
 
 pub use discovery::{browse, device_name, Advert, Peer, Role, SERVICE};
 pub use receiver::{start_receiver, ReceiverHandle, ReceiverOptions};

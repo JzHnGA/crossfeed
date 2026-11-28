@@ -19,6 +19,7 @@ use crate::discovery::{Advert, Role};
 use crate::level::{level, Level};
 use crate::playback::Playback;
 use crate::secure::{normalize_code, start_pairing, Sealer};
+use crate::sysmaster::SysMaster;
 use crate::{sock, Error};
 
 pub struct ReceiverOptions {
@@ -63,6 +64,8 @@ pub struct ReceiverHandle {
     /// Shared room layout last received from the sender.
     layout: Arc<Mutex<(u32, String)>>,
     level: Arc<Level>,
+    /// Master volume on this output's OS volume.
+    sys: Arc<Mutex<SysMaster>>,
     threads: Vec<JoinHandle<()>>,
     socket: UdpSocket,
     sender: SocketAddr,
@@ -164,6 +167,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     let offset_ns = Arc::new(AtomicI64::new(opts.user_offset_ns));
     // Shared room layout from the sender: (version, JSON); version 0 = none yet.
     let layout = Arc::new(Mutex::new((0u32, String::new())));
+    let sys = Arc::new(Mutex::new(SysMaster::default()));
     let mut threads = Vec::new();
 
     // Inbound: audio, clock replies, welcome updates.
@@ -175,6 +179,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let (last_rx, sender_gone, group) = (last_rx.clone(), sender_gone.clone(), group.clone());
         let meta = meta.clone();
         let layout = layout.clone();
+        let sys = sys.clone();
         let recorder = opts.record_clock.map(|p| {
             let mut f = std::fs::File::create(&p).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
             use std::io::Write;
@@ -197,6 +202,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     if let Some((saved, _)) = boosted.take() {
                         saved.restore();
                     }
+                    sys.lock().unwrap().pause(false);
                 }
                 let (n, from, t4) = match crate::sock::recv_stamped(&socket, &mut buf) {
                     Ok(v) => v,
@@ -252,7 +258,9 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                             *l = (version, json);
                         }
                     }
+                    Ok(Message::SetSysVolume { level, .. }) => sys.lock().unwrap().set(level),
                     Ok(Message::SysBoost { on: true, .. }) if boosted.is_none() => {
+                        sys.lock().unwrap().pause(true);
                         let name = meta.lock().unwrap().name.clone();
                         let name = if name.is_empty() { crossfeed_audio::default_output_name().unwrap_or_default() } else { name };
                         boosted = sysvol::boost(&name).map(|s| (s, Instant::now()));
@@ -261,6 +269,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                         if let Some((saved, _)) = boosted.take() {
                             saved.restore();
                         }
+                        sys.lock().unwrap().pause(false);
                     }
                     Ok(Message::SetOffset { offset_ns: ns, .. }) => {
                         offset_ns.store(ns, Ordering::Relaxed);
@@ -297,7 +306,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
         let (net, loss, stop, sender, name) = (net.clone(), loss.clone(), stop.clone(), opts.sender, opts.name.clone());
         let meta = meta.clone();
         let recovery = opts.recovery;
-        let (sealer, offset_ns, lvl) = (sealer.clone(), offset_ns.clone(), lvl.clone());
+        let (sealer, offset_ns, lvl, sys) = (sealer.clone(), offset_ns.clone(), lvl.clone(), sys.clone());
         threads.push(std::thread::Builder::new().name("cf-recv-out".into()).spawn(move || {
             let mut out = Vec::with_capacity(128);
             let mut sealed = Vec::with_capacity(400);
@@ -323,6 +332,12 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     last_sub = Instant::now() - SUBSCRIBE_INTERVAL;
                 }
                 last_tick = now;
+                // Master volume onto the OS volume of whatever output plays
+                // now (re-applied when the output changes).
+                {
+                    let output = meta.lock().unwrap().name.clone();
+                    sys.lock().unwrap().sync(&output, &lvl);
+                }
                 id = id.wrapping_add(1);
                 send(Message::ClockRequest { session, id, t1: now_ns() }, &mut out);
                 seqs.clear();
@@ -355,7 +370,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
     }
 
     let advert = if opts.advertise { Advert::register(&opts.name, Role::Receiver, socket.local_addr()?.port()).ok() } else { None };
-    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, sender_gone, group, layout, level: lvl, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
+    Ok(ReceiverHandle { stop, net, loss, sealer, offset_ns, sender_gone, group, layout, level: lvl, sys, threads, socket, sender: opts.sender, playback: Mutex::new(playback), _advert: advert, _sleep: inhibit_sleep(), session })
 }
 
 pub fn to_report(s: &ReceiverStats, l: &LossStats, user_offset_ms: f32) -> Report {
@@ -429,6 +444,14 @@ impl ReceiverHandle {
 
     pub fn set_volume(&self, volume: f32, muted: bool) {
         self.level.set(volume, muted);
+    }
+
+    /// Master volume: this output's OS volume (gain if it has none).
+    pub fn set_sys_volume(&self, level: f32) {
+        let output = self.output_name();
+        let mut sys = self.sys.lock().unwrap();
+        sys.set(level);
+        sys.sync(&output, &self.level);
     }
 
     /// Keep the output alive across device changes; call every few 100 ms.

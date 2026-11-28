@@ -14,6 +14,9 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 struct Shared {
     volume: AtomicU32,
+    /// Master volume applied as gain, for a device whose OS volume cannot
+    /// be set (1 when the OS volume carries it).
+    master: AtomicU32,
     muted: AtomicBool,
     channel: AtomicU8,
     /// Output matrix `[ll, lr, rl, rr]` as f32 bits (see [`matrix_for`]).
@@ -47,7 +50,7 @@ pub struct LevelWriter {
 }
 
 pub fn level(sample_rate: u32, volume: f32, muted: bool, base: f32) -> (Arc<Level>, LevelWriter) {
-    let shared = Arc::new(Shared { volume: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()), muted: AtomicBool::new(muted), channel: AtomicU8::new(0), mix: [1.0f32, 0.0, 0.0, 1.0].map(|v| AtomicU32::new(v.to_bits())) });
+    let shared = Arc::new(Shared { volume: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()), master: AtomicU32::new(1f32.to_bits()), muted: AtomicBool::new(muted), channel: AtomicU8::new(0), mix: [1.0f32, 0.0, 0.0, 1.0].map(|v| AtomicU32::new(v.to_bits())) });
     let (tx, rx) = RingBuffer::new(sample_rate as usize);
     (
         Arc::new(Level { shared: shared.clone(), rx: Mutex::new((rx, Analyzer::new(sample_rate))) }),
@@ -59,6 +62,15 @@ impl Level {
     pub fn set(&self, volume: f32, muted: bool) {
         self.shared.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Master volume as gain (see [`crate::sysmaster`]); 1 = none.
+    pub fn set_master(&self, level: f32) {
+        self.shared.master.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn master(&self) -> f32 {
+        f32::from_bits(self.shared.master.load(Ordering::Relaxed))
     }
 
     pub fn set_channel(&self, c: Channel) {
@@ -115,7 +127,8 @@ impl LevelWriter {
     /// Real-time safe. `stereo` is interleaved L/R.
     pub fn process(&mut self, stereo: &mut [f32]) {
         let v = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
-        let g = if self.shared.muted.load(Ordering::Relaxed) { 0.0 } else { v * v };
+        let m = f32::from_bits(self.shared.master.load(Ordering::Relaxed));
+        let g = if self.shared.muted.load(Ordering::Relaxed) { 0.0 } else { v * v * m * m };
         let want: [f32; 4] = core::array::from_fn(|i| f32::from_bits(self.shared.mix[i].load(Ordering::Relaxed)));
         // ~10 ms glide at 48 kHz.
         const GLIDE: f32 = 1.0 / 480.0;
