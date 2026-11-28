@@ -312,14 +312,14 @@
   }
 </script>
 
-<div class="stage" class:compact class:crowded>
+<div class="stage" class:compact class:crowded class:listed={compact && (cards.length > 0 || showSender)}>
 <div class="map" bind:this={stageEl} bind:clientWidth={w} bind:clientHeight={h} onpointermove={move} onpointerup={up} onpointercancel={up} role="presentation">
   <svg class="wires" width={w} height={h} aria-hidden="true">
     {#if spatial}
-      <!-- Floor plan: the room's outline, the listener's axes, the four zones in the corners. -->
-      <rect x="8" y={MAP_TOP - 10} width={Math.max(0, w - 16)} height={Math.max(0, h - MAP_TOP + 2)} class="floor" />
-      <line x1={listener.x} x2={listener.x} y1={MAP_TOP - 10} y2={h - 8} class="divide" />
-      <line x1="8" x2={w - 8} y1={listener.y} y2={listener.y} class="divide" />
+      <!-- Floor plan: the whole map is the room (any room size is stretched to
+           fill it); the listener's axes split it into the four zones. -->
+      <line x1={listener.x} x2={listener.x} y1="0" y2={h} class="divide" />
+      <line x1="0" x2={w} y1={listener.y} y2={listener.y} class="divide" />
       <text x="20" y={MAP_TOP + 10} class="side">FL</text>
       <text x={w - 20} y={MAP_TOP + 10} text-anchor="end" class="side">FR</text>
       <text x="20" y={h - 20} class="side">RL</text>
@@ -392,7 +392,7 @@
   {/if}
 
   {#if devices.length === 0 && ghosts.length === 0}
-    <div class="empty hatch" style:left="{rxDefault - NODE}px">
+    <div class="empty" class:hatch={!spatial} class:plain={spatial} style:left={spatial ? undefined : `${rxDefault - NODE}px`}>
       <p class="empty-title">{emptyTitle}</p>
       <p class="empty-help">{emptyHelp}</p>
       {#if emptySteps.length}
@@ -562,9 +562,9 @@
   }
   .map { position: relative; width: 100%; height: 100%; overflow: hidden; }
   /* Room surround: floor plan on the left, roster on the right. */
-  .stage.compact { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+  .stage.compact { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .stage.compact.listed { grid-template-columns: minmax(0, 1fr) 300px; }
   .stage.compact .map { min-width: 0; }
-  .floor { fill: none; stroke: var(--line-strong); stroke-width: 1; }
 
   /* Compact pins (room mode): node + one-line name, centred on the spot. */
   .pin {
@@ -698,11 +698,11 @@
   .row-out::before { content: "· "; }
   .row.distant .row-name { color: var(--text); }
   @container (max-width: 760px) {
-    .stage.compact { grid-template-columns: minmax(0, 1fr) 232px; }
+    .stage.compact.listed { grid-template-columns: minmax(0, 1fr) 232px; }
     .row-out { display: none; }
   }
   @container (max-width: 520px) {
-    .stage.compact { grid-template-columns: minmax(0, 1fr); }
+    .stage.compact.listed { grid-template-columns: minmax(0, 1fr); }
     .roster { display: none; }
   }
   svg.wires {
@@ -889,6 +889,9 @@
     padding: var(--ef-space-6);
     border: 1px solid var(--line);
   }
+  /* Room mode: no box over the floor plan, just the text, centred. */
+  .empty.plain { left: 50%; top: 50%; transform: translate(-50%, 64px); border: 0; padding: 0; text-align: center; pointer-events: none; }
+  .empty.plain .empty-steps { text-align: left; }
   .empty-title, .empty-help { background: var(--surface-base); padding: 2px 6px; }
   .empty-title { display: inline-block; margin: 0 0 4px; color: var(--text-strong); font-size: var(--ef-fs-title); font-weight: var(--ef-fw-bold); }
   .empty-help { margin: 0; color: var(--text-muted); }
