@@ -380,9 +380,10 @@ export function setOffset(id: string, name: string, ms: number) {
 }
 
 // ── Volume: per-device × master ──
-// Every device's volume is its real OS output volume (the receiver sets the
-// system volume of the output it plays on; one without an OS volume control
-// applies it as gain instead). A device plays at  slider × master : the
+// Every device's system volume is held at 100 % during a session and its
+// volume is Crossfeed's gain on the stream (which every output obeys, unlike
+// the OS volume of some Bluetooth speakers). A device plays at
+// slider × master : the
 // device's own slider (`base`, what it plays at with the master at 100 %)
 // sets its balance in the group, and the master raises or lowers all of
 // them together, keeping that balance. The device sliders show the actual
