@@ -12,6 +12,7 @@ pub mod hal_source;
 #[cfg(target_os = "ios")]
 pub mod ios_session;
 pub mod mic;
+pub mod mic_permission;
 pub mod transport;
 #[cfg(target_os = "macos")]
 pub mod mac_tap;

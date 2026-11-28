@@ -40,7 +40,7 @@
     "macOS": {
       "minimumSystemVersion": "14.2",
       "signingIdentity": "-",
-      "entitlements": null
+      "entitlements": "Entitlements.plist"
     },
     "windows": {
       "certificateThumbprint": null,

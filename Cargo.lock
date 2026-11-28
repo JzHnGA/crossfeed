@@ -560,6 +560,7 @@ dependencies = [
 name = "crossfeed-audio"
 version = "0.1.14"
 dependencies = [
+ "block2",
  "cpal",
  "crossfeed-core",
  "libc",

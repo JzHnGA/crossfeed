@@ -114,6 +114,10 @@ impl SenderHandle {
         // wait for a running round to finish, then keep them out.
         let _measuring = self.shared.measure_lock.lock().unwrap_or_else(|e| e.into_inner());
 
+        // Ask for (or check) microphone permission before muting anything:
+        // on macOS the first answer comes from a prompt the user must see.
+        crossfeed_audio::mic_permission::ensure()?;
+
         // A device that just joined may not have raised the shared delay
         // yet (auto delay ticks, and its first measurement would be
         // scheduled against a delay too small for its real latency,
