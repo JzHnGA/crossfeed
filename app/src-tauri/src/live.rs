@@ -115,6 +115,9 @@ pub struct Spectra {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CalibrationResult {
+    /// The device's id in the status list ("local" or its address), so the
+    /// UI matches results to devices even when two share a name.
+    pub id: String,
     pub name: String,
     pub measured_delay_ms: f64,
     pub offset_ms: f64,
@@ -692,7 +695,7 @@ impl Actor {
                         } else {
                             handle.run_calibration(&targets, mic.as_deref()).map(|o| {
                                 o.into_iter()
-                                    .map(|x| CalibrationResult { name: x.name, measured_delay_ms: x.measured_delay_ms, offset_ms: x.offset_ms, status: x.status, spread_ms: x.spread_ms })
+                                    .map(|x| CalibrationResult { id: x.addr.map(|a| a.to_string()).unwrap_or_else(|| "local".into()), name: x.name, measured_delay_ms: if x.measured_delay_ms.is_finite() { x.measured_delay_ms } else { 0.0 }, offset_ms: x.offset_ms, status: x.status, spread_ms: x.spread_ms })
                                     .collect()
                             }).map_err(|e| e.to_string())
                         }
@@ -710,7 +713,7 @@ impl Actor {
                         } else {
                             handle.verify_calibration(&targets, mic.as_deref()).map(|o| {
                                 o.into_iter()
-                                    .map(|x| CalibrationResult { name: x.name, measured_delay_ms: x.measured_delay_ms, offset_ms: x.offset_ms, status: x.status, spread_ms: x.spread_ms })
+                                    .map(|x| CalibrationResult { id: x.addr.map(|a| a.to_string()).unwrap_or_else(|| "local".into()), name: x.name, measured_delay_ms: if x.measured_delay_ms.is_finite() { x.measured_delay_ms } else { 0.0 }, offset_ms: x.offset_ms, status: x.status, spread_ms: x.spread_ms })
                                     .collect()
                             }).map_err(|e| e.to_string())
                         }

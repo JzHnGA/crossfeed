@@ -110,26 +110,57 @@ fn envelope(signal: &[f32], template: &[f32]) -> Vec<f32> {
 /// measurement; a large one means noise or movement during the train, and
 /// the delay should not be trusted to better than the spread.
 pub fn detect_delay(mic: &[f32], rate: u32, template: &[f32], expected_first: f64, n_clicks: usize) -> Option<(f64, f64)> {
+    detect(mic, rate, template, expected_first, n_clicks).ok()
+}
+
+/// Why [`detect`] found no click train.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// The recording is (near) digital silence: the microphone delivered
+    /// nothing — on macOS and Windows that is what a denied microphone
+    /// permission looks like.
+    Silent,
+    /// The microphone heard sound, but no train of clicks stood out of it.
+    NotFound,
+}
+
+/// [`detect_delay`], saying why nothing was found.
+///
+/// The train is located from the recording itself (its strongest click and
+/// every click-interval step from it, across the whole recording), and only
+/// the *delay* is measured against `expected_first`. A recording whose time
+/// anchor is off — the train landing earlier or later than the scheduled
+/// window, e.g. a Bluetooth link far slower than it reports or a capture
+/// timestamp that is wrong — is still heard instead of being reported as
+/// silence.
+pub fn detect(mic: &[f32], rate: u32, template: &[f32], expected_first: f64, n_clicks: usize) -> Result<(f64, f64), Miss> {
+    let max_abs = mic.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    if max_abs < SILENT_ABS {
+        return Err(Miss::Silent);
+    }
     let env_signed: Vec<f32> = envelope(mic, template);
     let env: Vec<f32> = env_signed.iter().map(|v| v.abs()).collect();
     let hop = (CLICK_INTERVAL_S * rate as f64).round() as usize;
-    let level: f32 = mic.iter().map(|v| v * v).sum::<f32>() / mic.len().max(1) as f32;
-    if level < 1e-12 || env.is_empty() || n_clicks == 0 {
-        return None; // silence
+    if env.is_empty() || n_clicks == 0 || hop == 0 {
+        return Err(Miss::NotFound);
     }
     let floor = noise_floor(&env);
     let (p_max, peak) = env.iter().enumerate().fold((0usize, f32::MIN), |(a, av), (i, &v)| if v > av { (i, v) } else { (a, av) });
-    if p_max == 0 || peak < MIN_ABS_PEAK || peak < floor * MIN_SNR {
-        return None;
+    if peak < MIN_ABS_PEAK || peak < floor * MIN_SNR {
+        return Err(Miss::NotFound);
     }
     // Phase in [-early, hop - early) around the expected comb.
     let early = hop as f64 * EARLY_FRACTION;
     let phase = (p_max as f64 - expected_first + early).rem_euclid(hop as f64) - early;
     let mut errors: Vec<f64> = Vec::new();
-    for k in 0..n_clicks {
-        let c = expected_first + k as f64 * hop as f64 + phase;
+    // Every comb tooth through the strongest click, wherever it falls in
+    // the recording: p_max - j·hop … p_max + j·hop.
+    let first = p_max % hop;
+    let mut c = first as f64;
+    while c < env.len() as f64 {
         let lo = ((c - hop as f64 * 0.4).max(0.0)) as usize;
         let hi = ((c + hop as f64 * 0.4).min(env.len() as f64)) as usize;
+        c += hop as f64;
         if lo >= hi {
             continue;
         }
@@ -147,13 +178,17 @@ pub fn detect_delay(mic: &[f32], rate: u32, template: &[f32], expected_first: f6
         // strongest one.
         if best.0 >= floor * CLICK_SNR && best.0 >= MIN_ABS_PEAK && best.0 >= peak * MIN_PEAK_FRACTION {
             if let Some(pos) = refine_apex(&env_signed, best.1) {
-                errors.push(pos - (expected_first + k as f64 * hop as f64));
+                // Error against the nearest scheduled click: the tooth this
+                // window belongs to sits at `pos` minus its offset from
+                // the comb, plus the phase.
+                let tooth = c - hop as f64;
+                errors.push(pos - tooth + phase);
             }
         }
     }
     let need = (n_clicks / 3).max(2).min(n_clicks);
     if errors.len() < need {
-        return None;
+        return Err(Miss::NotFound);
     }
     errors.sort_by(f64::total_cmp);
     let median = errors[errors.len() / 2];
@@ -161,10 +196,10 @@ pub fn detect_delay(mic: &[f32], rate: u32, template: &[f32], expected_first: f6
     let tol = AGREE_S * rate as f64;
     let agreeing: Vec<f64> = errors.iter().copied().filter(|e| (*e - median).abs() <= tol).collect();
     if agreeing.len() < need {
-        return None;
+        return Err(Miss::NotFound);
     }
     let spread = agreeing.last().unwrap() - agreeing.first().unwrap();
-    Some((median / rate as f64, spread / rate as f64))
+    Ok((median / rate as f64, spread / rate as f64))
 }
 
 /// Sub-sample apex of a chirp's correlation peak at integer position `p` in
@@ -202,6 +237,9 @@ const CLICK_SNR: f32 = 5.0;
 const MIN_PEAK_FRACTION: f32 = 0.1;
 /// Guard against digital silence with numerical dust.
 const MIN_ABS_PEAK: f32 = 1e-4;
+/// A recording whose loudest sample stays below this (≈ −100 dBFS) is
+/// silence: no real microphone is that quiet, even in a silent room.
+const SILENT_ABS: f32 = 1e-5;
 /// Counted clicks must agree with the median to within this (seconds).
 const AGREE_S: f64 = 0.005;
 
@@ -369,6 +407,44 @@ mod tests {
         let want = (delay + h.len() / 2) as f64 / rate as f64;
         assert!((d - want).abs() < 4.0 / rate as f64, "got {d}, want {want}");
         assert!(spread < 2.0 / rate as f64, "smeared clicks must still agree: {spread}");
+    }
+
+    /// The recording's time anchor is wrong by seconds (a bogus capture
+    /// timestamp, a link far slower than it reports): the expected window
+    /// lies outside the recording. The train is plainly audible, so it must
+    /// still be heard rather than reported as "not heard".
+    #[test]
+    fn hears_train_when_anchor_is_far_off() {
+        let rate = 48_000u32;
+        let n = 6;
+        let train: Vec<f32> = click_train(rate, n).iter().map(|v| v * 0.05).collect();
+        let lead = (0.25 * rate as f64) as usize;
+        let mut mic = vec![0.0f32; train.len() + lead + rate as usize];
+        let mut seed = 19u64;
+        for v in mic.iter_mut() {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            *v = ((seed >> 33) as f32 / (1u64 << 31) as f32 - 1.0) * 0.002;
+        }
+        for (i, &s) in train.iter().enumerate() {
+            mic[lead + i] += s;
+        }
+        for off_s in [-3.0, 7.5] {
+            let expected = lead as f64 + off_s * rate as f64;
+            let r = detect(&mic, rate, &click_template(rate), expected, n);
+            assert!(r.is_ok(), "anchor {off_s:+} s: {r:?}");
+            // The delay is still the phase against the expected comb.
+            let (d, spread) = r.unwrap();
+            assert!((-0.17..0.65).contains(&d), "{d}");
+            assert!(spread < 2.0 / rate as f64, "{spread}");
+        }
+    }
+
+    /// A denied microphone permission delivers digital silence: say so.
+    #[test]
+    fn silence_is_reported_as_silent() {
+        let rate = 48_000u32;
+        let mic = vec![0.0f32; rate as usize * 3];
+        assert_eq!(detect(&mic, rate, &click_template(rate), 0.25 * rate as f64, 6), Err(Miss::Silent));
     }
 
     #[test]

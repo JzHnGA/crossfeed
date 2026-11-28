@@ -21,6 +21,21 @@ pub struct CalibrationOutcome {
     pub spread_ms: f64,
 }
 
+/// Status of a device whose clicks were heard.
+pub const STATUS_OK: &str = "ok";
+/// The microphone recorded digital silence: almost always a denied
+/// microphone permission (macOS Privacy & Security → Microphone, Windows
+/// Privacy → Microphone → desktop apps), or a muted/disconnected input.
+pub const STATUS_MIC_SILENT: &str = "micSilent";
+/// Not heard, and the microphone runs below 32 kHz: a Bluetooth headset or
+/// speakerphone mic (hands-free profile) that cuts off the 3.5–8 kHz chirp.
+pub const STATUS_MIC_LOW_RATE: &str = "micLowRate";
+/// The microphone heard sound, but not this device's clicks.
+pub const STATUS_NOT_HEARD: &str = "notHeard";
+
+/// What one round heard: `(delay, spread)` seconds, or why not.
+type Round = Result<(f64, f64), &'static str>;
+
 impl SenderHandle {
     /// Measure each device's real acoustic delay with a microphone and set
     /// offsets so everything is heard at once. Blocks while the mic records.
@@ -29,20 +44,23 @@ impl SenderHandle {
         let results = self.measure_isolated(devices, mic)?;
 
         // Align to the slowest measured device.
-        let max_delay = results.iter().map(|(_, d, _)| *d).filter(|d| d.is_finite()).fold(f64::MIN, f64::max);
+        let max_delay = results.iter().filter_map(|(_, r)| r.ok()).map(|(d, _)| d).fold(f64::MIN, f64::max);
         let mut out = Vec::new();
-        for (dev, delay, spread) in results {
-            if !delay.is_finite() {
-                out.push(CalibrationOutcome {
-                    name: dev.name.clone(),
-                    addr: dev.addr,
-                    measured_delay_ms: 0.0,
-                    offset_ms: 0.0,
-                    status: "not heard (check the microphone and that this device is playing)".into(),
-                    spread_ms: 0.0,
-                });
-                continue;
-            }
+        for (dev, r) in results {
+            let (delay, spread) = match r {
+                Ok(m) => m,
+                Err(status) => {
+                    out.push(CalibrationOutcome {
+                        name: dev.name.clone(),
+                        addr: dev.addr,
+                        measured_delay_ms: f64::NAN,
+                        offset_ms: 0.0,
+                        status: status.into(),
+                        spread_ms: 0.0,
+                    });
+                    continue;
+                }
+            };
             let offset_ms = (max_delay - delay) * 1e3;
             let offset_ns = (offset_ms * 1e6).round() as i64;
             match dev.addr {
@@ -54,7 +72,7 @@ impl SenderHandle {
                 addr: dev.addr,
                 measured_delay_ms: delay * 1e3,
                 offset_ms,
-                status: "ok".into(),
+                status: STATUS_OK.into(),
                 spread_ms: spread * 1e3,
             });
         }
@@ -69,13 +87,17 @@ impl SenderHandle {
         let results = self.measure_isolated(devices, mic)?;
         Ok(results
             .into_iter()
-            .map(|(dev, delay, spread)| CalibrationOutcome {
+            .map(|(dev, r)| CalibrationOutcome {
                 name: dev.name.clone(),
                 addr: dev.addr,
-                measured_delay_ms: delay * 1e3,
+                measured_delay_ms: r.map(|m| m.0 * 1e3).unwrap_or(f64::NAN),
                 offset_ms: 0.0,
-                status: if delay.is_finite() { "ok" } else { "not heard (check the microphone and that this device is playing)" }.into(),
-                spread_ms: spread * 1e3,
+                status: match r {
+                    Ok(_) => STATUS_OK,
+                    Err(s) => s,
+                }
+                .into(),
+                spread_ms: r.map(|m| m.1 * 1e3).unwrap_or(0.0),
             })
             .collect())
     }
@@ -83,10 +105,14 @@ impl SenderHandle {
     /// The measurement half of calibration/verification: refresh the shared
     /// delay, mute everything, measure each device in turn with boosted OS
     /// volumes, restore everything (even on error). Returns per-device
-    /// (delay, spread) in seconds.
-    fn measure_isolated(&self, devices: &[CalibrationDevice], mic: Option<&str>) -> Result<Vec<(CalibrationDevice, f64, f64)>, Error> {
+    /// (delay, spread) in seconds, or why the device was not heard.
+    fn measure_isolated(&self, devices: &[CalibrationDevice], mic: Option<&str>) -> Result<Vec<(CalibrationDevice, Round)>, Error> {
         const CLICKS: usize = 6;
         const LEAD_NS: i64 = 300_000_000;
+
+        // No servo round (or watermark listening) may run inside this one:
+        // wait for a running round to finish, then keep them out.
+        let _measuring = self.shared.measure_lock.lock().unwrap_or_else(|e| e.into_inner());
 
         // A device that just joined may not have raised the shared delay
         // yet (auto delay ticks, and its first measurement would be
@@ -186,7 +212,7 @@ impl SenderHandle {
         clicks: usize,
         lead_ns: i64,
         mic: Option<&str>,
-    ) -> Result<Vec<(CalibrationDevice, f64, f64)>, Error> {
+    ) -> Result<Vec<(CalibrationDevice, Round)>, Error> {
         /// Wireless rounds must agree to this (seconds) or a third runs.
         const WIRELESS_AGREE_S: f64 = 0.002;
         let mut results = Vec::new();
@@ -208,24 +234,33 @@ impl SenderHandle {
 
             let wireless = self.device_transport(dev).is_wireless();
             let clicks = if wireless { clicks.max(8) } else { clicks };
-            let mut m = self.measure_one(dev, clicks, lead_ns, mic)?;
-            if wireless && m.0.is_finite() {
-                let m2 = self.measure_one(dev, clicks, lead_ns, mic)?;
-                if m2.0.is_finite() {
+            let mut r = self.measure_one(dev, clicks, lead_ns, mic)?;
+            if !wireless && r == Err(STATUS_NOT_HEARD) {
+                // One retry: a single missed train (a link blip, a door
+                // slam masking the clicks) should not fail the device.
+                r = self.measure_one(dev, clicks, lead_ns, mic)?;
+            }
+            if let (true, Ok(m)) = (wireless, r) {
+                let r2 = self.measure_one(dev, clicks, lead_ns, mic)?;
+                if let Ok(m2) = r2 {
                     if (m.0 - m2.0).abs() <= WIRELESS_AGREE_S {
                         // Agreement: average, and fold the round difference
                         // into the reported spread (it bounds the error).
-                        m = ((m.0 + m2.0) / 2.0, m.1.max(m2.1) + (m.0 - m2.0).abs() / 2.0);
+                        r = Ok(((m.0 + m2.0) / 2.0, m.1.max(m2.1) + (m.0 - m2.0).abs() / 2.0));
                     } else {
-                        let m3 = self.measure_one(dev, clicks, lead_ns, mic)?;
-                        let mut ds: Vec<f64> = [m.0, m2.0, m3.0].into_iter().filter(|d| d.is_finite()).collect();
+                        let r3 = self.measure_one(dev, clicks, lead_ns, mic)?;
+                        let all: Vec<(f64, f64)> = [Ok(m), Ok(m2), r3].into_iter().filter_map(|x| x.ok()).collect();
+                        let mut ds: Vec<f64> = all.iter().map(|x| x.0).collect();
                         ds.sort_by(f64::total_cmp);
-                        let spread = m.1.max(m2.1).max(m3.1) + (ds[ds.len() - 1] - ds[0]) / 2.0;
-                        m = (ds[ds.len() / 2], spread);
+                        let spread = all.iter().map(|x| x.1).fold(0.0, f64::max) + (ds[ds.len() - 1] - ds[0]) / 2.0;
+                        r = Ok((ds[ds.len() / 2], spread));
                     }
                 }
+            } else if wireless && r == Err(STATUS_NOT_HEARD) {
+                // Wireless links drop out more: retry a miss once too.
+                r = self.measure_one(dev, clicks, lead_ns, mic)?;
             }
-            results.push((dev.clone(), m.0, m.1));
+            results.push((dev.clone(), r));
 
             // Mute this device again before measuring the next one.
             match dev.addr {
@@ -239,9 +274,9 @@ impl SenderHandle {
     }
 
     /// One measurement round: play the click train through `dev` while the
-    /// microphone records, return the measured `(delay, spread)` in seconds
-    /// (NaN delay when the clicks were not heard).
-    fn measure_one(&self, dev: &CalibrationDevice, clicks: usize, lead_ns: i64, mic: Option<&str>) -> Result<(f64, f64), Error> {
+    /// microphone records, return the measured `(delay, spread)` in seconds,
+    /// or why the clicks were not heard.
+    fn measure_one(&self, dev: &CalibrationDevice, clicks: usize, lead_ns: i64, mic: Option<&str>) -> Result<Round, Error> {
         use crossfeed_core::calibrate;
         let rate = self.shared.rate;
         let channels = self.shared.channels as usize;
@@ -298,6 +333,57 @@ impl SenderHandle {
         let expected_first_ns = first_capture_ns + target_delay_ns + offset_ns + adaptive_ns;
         let expected_first = (expected_first_ns - mic.start_ns) as f64 * mic_rate as f64 / 1e9;
         let template = calibrate::click_template(mic_rate);
-        Ok(calibrate::detect_delay(&mic.samples, mic_rate, &template, expected_first, clicks).unwrap_or((f64::NAN, 0.0)))
+        let found = calibrate::detect(&mic.samples, mic_rate, &template, expected_first, clicks);
+        let peak = mic.samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let peak_db = 20.0 * peak.max(1e-9).log10();
+        let wav = dump_recording(&dev.name, &mic.samples, mic_rate);
+        let round: Round = match found {
+            Ok(m) => Ok(m),
+            Err(calibrate::Miss::Silent) => Err(STATUS_MIC_SILENT),
+            Err(calibrate::Miss::NotFound) if mic_rate < 32_000 => Err(STATUS_MIC_LOW_RATE),
+            Err(calibrate::Miss::NotFound) => Err(STATUS_NOT_HEARD),
+        };
+        eprintln!(
+            "calibration: {} — mic {} Hz, {:.1} s, peak {peak_db:.0} dBFS, expected first click at {:.2} s: {}{}",
+            dev.name,
+            mic_rate,
+            mic.samples.len() as f64 / mic_rate as f64,
+            expected_first / mic_rate as f64,
+            match round {
+                Ok((d, sp)) => format!("heard, {:+.1} ms ±{:.1}", d * 1e3, sp * 1e3),
+                Err(s) => s.to_string(),
+            },
+            wav.map(|p| format!(" (recording: {})", p.display())).unwrap_or_default(),
+        );
+        Ok(round)
     }
 }
+
+/// Keep the last calibration recording of each device as a WAV in the temp
+/// folder, so a "not heard" can be checked by ear (or sent in a bug report).
+fn dump_recording(device: &str, samples: &[f32], rate: u32) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("crossfeed-calibration");
+    std::fs::create_dir_all(&dir).ok()?;
+    let safe: String = device.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    let path = dir.join(format!("{safe}.wav"));
+    let mut b = Vec::with_capacity(44 + samples.len() * 2);
+    let data_len = (samples.len() * 2) as u32;
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data_len).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    b.extend_from_slice(&1u16.to_le_bytes()); // mono
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * 2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data_len.to_le_bytes());
+    for &v in samples {
+        b.extend_from_slice(&((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(&path, b).ok()?;
+    Some(path)
+}
+

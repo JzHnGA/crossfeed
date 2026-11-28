@@ -1,5 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+/** One device's calibration result; `id` matches the device's status id. */
+export type CalibrationResult = { id: string; name: string; measuredDelayMs: number; offsetMs: number; status: string; spreadMs: number };
+
 export interface AppInfo {
   version: string;
   os: string;
@@ -210,11 +213,12 @@ export const liveApi = {
   /** Room surround: `[ll, lr, rl, rr]` output matrix for one device. */
   setMix: async (id: string, mix: [number, number, number, number]) => (need(), invoke<void>("live_set_mix", { id, mix })),
   /** `mic`: input device to listen with; null = the default microphone. */
+  /** `status`: "ok", "micSilent", "micLowRate" or "notHeard". */
   calibrate: async (mic: string | null = null) =>
-    (need(), invoke<{ name: string; measuredDelayMs: number; offsetMs: number; status: string; spreadMs: number }[]>("live_calibrate", { mic })),
+    (need(), invoke<CalibrationResult[]>("live_calibrate", { mic })),
   /** Re-measure with current offsets: `measuredDelayMs` is the residual. */
   verifyCalibration: async (mic: string | null = null) =>
-    (need(), invoke<{ name: string; measuredDelayMs: number; offsetMs: number; status: string; spreadMs: number }[]>("live_verify_calibration", { mic })),
+    (need(), invoke<CalibrationResult[]>("live_verify_calibration", { mic })),
   inputs: async () => (need(), invoke<string[]>("live_inputs")),
   spectra: async () => (need(), invoke<Spectra>("live_spectra")),
   outputs: async () => (need(), invoke<OutputItem[]>("live_outputs")),
