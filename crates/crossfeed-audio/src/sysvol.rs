@@ -50,9 +50,19 @@ pub fn save(name: &str) -> Option<SavedVolume> {
 }
 
 /// Set the OS volume of the output called `name` to `level` (0–1) and
-/// unmute it. False if the device has no OS volume control.
+/// unmute it. False if the device has no OS volume control, or it accepted
+/// the write but did not take the level (read back to check: some Bluetooth
+/// devices report success and keep their own volume).
 pub fn set_level(name: &str, level: f32) -> bool {
-    !name.is_empty() && imp::set(name, level, false)
+    if name.is_empty() || !imp::set(name, level, false) {
+        return false;
+    }
+    let took = || matches!(imp::get(name), Some((got, false)) if (got - level.clamp(0.0, 1.0)).abs() < 0.05);
+    // A Bluetooth device may take a moment to report the new level.
+    took() || {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        took()
+    }
 }
 
 #[cfg(windows)]
