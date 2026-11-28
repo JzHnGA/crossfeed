@@ -151,8 +151,7 @@ static OSStatus GetPropertyDataSize(AudioServerPlugInDriverRef driver, AudioObje
         case kAudioStreamPropertyIsActive:
         case kAudioStreamPropertyDirection:
         case kAudioStreamPropertyStartingChannel:
-        case kAudioStreamPropertyLatency:
-        case kAudioDevicePropertyLatency:
+        case kAudioDevicePropertyLatency: // == kAudioStreamPropertyLatency ('ltnc')
         case kAudioDevicePropertySafetyOffset:
         case kAudioDevicePropertyZeroTimeStampPeriod:
             *outSize = sizeof(UInt32); return noErr;
@@ -220,12 +219,13 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
         case kAudioDevicePropertyBufferFrameSize:
             *(UInt32*)out = gBufferFrameSize; *outSize = sizeof(UInt32); return noErr;
         case kAudioDevicePropertyLatency:
-            // Only the output side carries Crossfeed's delay; the device has
-            // no input scope.
-            *(UInt32*)out = (a->mScope == kAudioObjectPropertyScopeInput) ? 0 : gLatencyFrames;
+            // kAudioStreamPropertyLatency is the same selector ('ltnc'), so
+            // tell them apart by object. The stream adds no latency of its
+            // own. Only the device's output side carries Crossfeed's delay;
+            // the device has no input scope.
+            *(UInt32*)out = (id == kObjectID_Stream || a->mScope == kAudioObjectPropertyScopeInput) ? 0 : gLatencyFrames;
             *outSize = sizeof(UInt32); return noErr;
         case kAudioDevicePropertySafetyOffset:
-        case kAudioStreamPropertyLatency:
             *(UInt32*)out = zero; *outSize = sizeof(UInt32); return noErr;
         case kAudioDevicePropertyZeroTimeStampPeriod:
             *(UInt32*)out = kZeroTimeStampPeriod; *outSize = sizeof(UInt32); return noErr;
