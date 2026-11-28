@@ -32,7 +32,8 @@ interface Saved {
   size: { w: number; d: number };
 }
 
-const DEFAULT_SIZE = { w: 5, d: 4 };
+export const DEFAULT_SIZE = { w: 5, d: 4 };
+export const isDefaultSize = (s: { w: number; d: number }) => s.w === DEFAULT_SIZE.w && s.d === DEFAULT_SIZE.d;
 function cleanSize(v: unknown): { w: number; d: number } {
   const o = v as { w?: unknown; d?: unknown } | null;
   const ok = (n: unknown) => typeof n === "number" && isFinite(n) && n >= 1 && n <= 50;

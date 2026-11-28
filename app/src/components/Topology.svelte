@@ -200,6 +200,8 @@
   let stageEl: HTMLDivElement | undefined = $state();
   /** Receivers keep room for their labels on the right. */
   const RX_RIGHT = 270;
+  /** FL/FR sit below the room toolbar that overlays the top-left of the stage. */
+  const SIDE_TOP = 66;
   let rightLimit = 30;
   const clampX = (x: number) => Math.min(w - rightLimit, Math.max(30, x));
   const clampY = (y: number) => Math.min(h - 30, Math.max(30, y));
@@ -237,8 +239,8 @@
     {#if room.spatial}
       <line x1={listener.x} x2={listener.x} y1="0" y2={h} class="divide" />
       <line x1="0" x2={w} y1={listener.y} y2={listener.y} class="divide" />
-      <text x={listener.x - 14} y="28" text-anchor="end" class="side">FL</text>
-      <text x={listener.x + 14} y="28" class="side">FR</text>
+      <text x={listener.x - 14} y={SIDE_TOP} text-anchor="end" class="side">FL</text>
+      <text x={listener.x + 14} y={SIDE_TOP} class="side">FR</text>
       <text x={listener.x - 14} y={h - 12} text-anchor="end" class="side">RL</text>
       <text x={listener.x + 14} y={h - 12} class="side">RR</text>
       <text x={w - 10} y={listener.y - 8} text-anchor="end" class="side">{room.size.w} × {room.size.d} m</text>
