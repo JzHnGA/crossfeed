@@ -386,20 +386,39 @@ pub fn outputs() -> Result<Vec<OutputItem>, String> {
         .collect())
 }
 
+/// How long a device missing from a scan stays listed. One browse is a
+/// short snapshot, and on iOS (Wi-Fi power save, a resolve that runs out of
+/// its budget) it regularly misses a device that is still there; dropping it
+/// at once made the list flicker on every 5 s rescan. Two missed scans in a
+/// row take it off. A device that really left also sends an mDNS goodbye,
+/// so the next browse does not return it and it ages out within this window.
+const PEER_GRACE: Duration = Duration::from_secs(12);
+
+/// Devices seen by recent scans, keyed by (name, role), with when each was
+/// last seen.
+static SEEN: std::sync::Mutex<Vec<(Peer, Instant)>> = std::sync::Mutex::new(Vec::new());
+
 /// Browse the network for Crossfeed devices (blocking, ~1.5 s).
 pub fn devices() -> Result<Vec<Peer>, String> {
     let me = device_name();
-    let peers = crossfeed_net::browse(Duration::from_millis(1500)).map_err(|e| e.to_string())?;
-    Ok(peers
-        .into_iter()
-        .filter(|p| !(p.name == me && p.role == crossfeed_net::Role::Receiver))
-        .map(|p| Peer {
+    let found = crossfeed_net::browse(Duration::from_millis(1500)).map_err(|e| e.to_string())?;
+    let now = Instant::now();
+    let mut seen = SEEN.lock().unwrap();
+    for p in found.into_iter().filter(|p| !(p.name == me && p.role == crossfeed_net::Role::Receiver)) {
+        let p = Peer {
             name: p.name,
             role: if p.role == crossfeed_net::Role::Sender { "sender" } else { "receiver" },
             os: p.os,
             addr: p.addr.to_string(),
-        })
-        .collect())
+        };
+        // Same device on a new address or port (it restarted): replace.
+        seen.retain(|(q, _)| !(q.name == p.name && q.role == p.role));
+        seen.push((p, now));
+    }
+    seen.retain(|(_, at)| now.duration_since(*at) <= PEER_GRACE);
+    let mut out: Vec<Peer> = seen.iter().map(|(p, _)| p.clone()).collect();
+    out.sort_by(|a, b| (a.name.as_str(), a.role).cmp(&(b.name.as_str(), b.role)));
+    Ok(out)
 }
 
 enum Session {

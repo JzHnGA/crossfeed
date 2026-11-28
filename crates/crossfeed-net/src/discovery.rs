@@ -36,6 +36,11 @@ pub struct Peer {
 
 /// This machine's name as shown to other devices.
 pub fn device_name() -> String {
+    // iOS 16+ answers gethostname with "localhost"; ask UIKit instead.
+    #[cfg(target_os = "ios")]
+    if let Some(name) = ios_device_name() {
+        return name;
+    }
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
@@ -46,6 +51,33 @@ pub fn device_name() -> String {
         }
     }
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "crossfeed".into())
+}
+
+/// `UIDevice.currentDevice.name`, read once. Without Apple's
+/// user-assigned-device-name entitlement iOS 16+ returns the model ("iPad",
+/// "iPhone") rather than the name the user gave the device — still far
+/// better than the "localhost" gethostname reports.
+#[cfg(target_os = "ios")]
+fn ios_device_name() -> Option<String> {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
+    use std::sync::OnceLock;
+
+    #[link(name = "UIKit", kind = "framework")]
+    unsafe extern "C" {}
+
+    static NAME: OnceLock<Option<String>> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let cls = AnyClass::get(c"UIDevice")?;
+        let dev: Option<Retained<AnyObject>> = unsafe { msg_send![cls, currentDevice] };
+        let name: Option<Retained<NSString>> = unsafe { msg_send![&*dev?, name] };
+        let name = name?.to_string();
+        let name = name.trim();
+        (!name.is_empty() && !name.eq_ignore_ascii_case("localhost")).then(|| name.to_string())
+    })
+    .clone()
 }
 
 /// A registered advertisement; withdrawn when dropped.
@@ -127,6 +159,10 @@ fn browse_mdns(wait: Duration) -> Result<Vec<Peer>, Error> {
     }
     let _ = daemon.shutdown();
     let mut peers: Vec<Peer> = found.into_values().collect();
-    peers.sort_by(|a, b| a.name.cmp(&b.name));
+    // A device that re-registered (restart, or an mDNS name conflict that
+    // renamed its instance to "… (2)") can answer under two instance
+    // names for a while; show each name and role once, LAN address first.
+    peers.sort_by(|a, b| (&a.name, a.role as u8, a.addr.ip().is_loopback()).cmp(&(&b.name, b.role as u8, b.addr.ip().is_loopback())));
+    peers.dedup_by(|a, b| a.name == b.name && a.role == b.role);
     Ok(peers)
 }
