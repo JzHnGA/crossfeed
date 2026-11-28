@@ -95,7 +95,11 @@ pub fn start_hal_capture() -> Result<(HalSource, CaptureRx), Error> {
                         sent = None;
                     }
                 }
+                // Whole 5 ms steps: the delay's headroom term moves by
+                // fractions of a millisecond all the time, and the driver
+                // ignores changes that small anyway.
                 let want = latency_cb.load(Ordering::Relaxed);
+                let want = if want > 0 { (want + 2_500_000) / 5_000_000 * 5_000_000 } else { want };
                 if let (Some(to), true) = (driver, want >= 0) {
                     let due = sent.map_or(true, |(v, at)| v != want || at.elapsed() >= CONTROL_EVERY);
                     if due {
