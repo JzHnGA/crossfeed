@@ -131,7 +131,9 @@ impl LevelWriter {
         let g = if self.shared.muted.load(Ordering::Relaxed) {
             0.0
         } else if self.shared.os.load(Ordering::Relaxed) {
-            1.0
+            // The OS volume carries it — but its bottom step is not always
+            // silent (Bluetooth absolute volume), so 0 stays silence here.
+            if v < 0.005 { 0.0 } else { 1.0 }
         } else {
             v * v
         };

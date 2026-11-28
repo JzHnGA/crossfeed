@@ -40,7 +40,11 @@ impl SysMaster {
                 self.saved.push(s);
             }
         }
-        lvl.set_os_volume(sysvol::set_level(&name, want));
+        let os = sysvol::set_level(&name, want);
+        if os != lvl.os_volume() || self.applied.as_ref().map_or(true, |(n, _)| n != output) {
+            eprintln!("- volume on {name:?}: {}", if os { "system volume" } else { "no usable system volume, applied as gain" });
+        }
+        lvl.set_os_volume(os);
         self.applied = Some((output.to_string(), want));
     }
 
@@ -89,6 +93,10 @@ mod tests {
         let mut buf = vec![1.0f32; 2];
         w.process(&mut buf);
         assert!((buf[0] - 1.0).abs() < 1e-6, "{buf:?}");
+        l.set(0.0, false);
+        let mut buf = vec![1.0f32; 2];
+        w.process(&mut buf);
+        assert_eq!(buf[0], 0.0, "0 is silent even when the OS volume carries it");
         l.set(0.8, true);
         let mut buf = vec![1.0f32; 2];
         w.process(&mut buf);
