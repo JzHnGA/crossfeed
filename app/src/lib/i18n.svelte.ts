@@ -9,6 +9,11 @@ const en = {
   "nav.diagnostics": "Diagnostics",
   "nav.calibration": "Calibration",
   "nav.lockedReason": "Reserved",
+  "tab.room": "Room",
+  "tab.devices": "Devices",
+  "tab.connect": "Connect",
+  "tab.label": "Sections",
+  "tab.settings": "Display",
 
   "mode.simulation": "Simulation",
   "mode.simulationNote":
@@ -253,6 +258,11 @@ const zh: Record<Key, string> = {
   "nav.diagnostics": "诊断",
   "nav.calibration": "校准",
   "nav.lockedReason": "保留",
+  "tab.room": "房间",
+  "tab.devices": "设备",
+  "tab.connect": "连接",
+  "tab.label": "分区",
+  "tab.settings": "显示",
 
   "mode.simulation": "模拟",
   "mode.simulationNote": "真实的 Crossfeed 调度器运行在模拟的时钟、Wi-Fi 与蓝牙环境中。每个扬声器的真实输出已知，因此这里的误差是测量值而非估计值。",

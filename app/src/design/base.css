@@ -26,6 +26,12 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
+/* Phone layout: the title bar and tab bar reach the screen edges and pad
+   their own contents clear of the notch and home indicator. */
+html.compact body {
+  padding: 0;
+}
+
 #app {
   height: 100%;
 }
