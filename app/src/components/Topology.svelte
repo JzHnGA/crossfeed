@@ -2,12 +2,13 @@
   // Session stage. Real connections only: sender → each receiver, drawn as
   // right-angle runs (industrial flow). A link's treatment is that receiver's
   // measured state. Every node can be dragged to where the device physically
-  // is; the listener marker shows where you sit. In room mode a device left
-  // of the listener plays the left channel, right of it the right channel.
+  // is; the listener marker shows where you sit. In room mode each device
+  // plays its share of a four-way surround mix, by angle and distance from
+  // the listener (see room.svelte.ts).
   import type { DeviceView } from "../lib/view";
   import { level, formatUs, SYNC_TOLERANCE_US, type Level } from "../lib/levels";
   import { t } from "../lib/i18n.svelte";
-  import { room, setPos, setListener, channelFromPosition, effectiveChannel, channelShort, SENDER_KEY } from "../lib/room.svelte";
+  import { room, setPos, setListener, surround, targetShort, SENDER_KEY, type Placement } from "../lib/room.svelte";
   import Readout from "./Readout.svelte";
   import SpectrumBars from "./SpectrumBars.svelte";
 
@@ -31,10 +32,10 @@
     /** First run: numbered steps shown under the empty-stage text. */
     emptySteps?: string[];
     onselect: (key: string) => void;
-    /** Channel each device would get from its position (by device name). */
-    onchannels?: (byName: Record<string, number>) => void;
+    /** What each device would play from its position (by device name). */
+    onplacements?: (byName: Record<string, Placement>) => void;
   }
-  let { devices, ghosts = [], selected, stale, senderName, remoteSender = false, showSender = true, liveBars = false, senderKey = null, emptyTitle, emptyHelp, emptySteps = [], onselect, onchannels }: Props = $props();
+  let { devices, ghosts = [], selected, stale, senderName, remoteSender = false, showSender = true, liveBars = false, senderKey = null, emptyTitle, emptyHelp, emptySteps = [], onselect, onplacements }: Props = $props();
   let selIndex = $derived(devices.findIndex((d) => d.key === selected));
 
   /** Every card on stage: live devices first, then read-only ghosts. */
@@ -137,17 +138,16 @@
   });
 
   let fromPos = $derived.by(() => {
-    const m: Record<string, number> = {};
-    const lx = listener.x / w;
-    devices.forEach((d, i) => (m[d.name] = channelFromPosition(nodes[i].x / w, lx)));
-    if (showSender) m[senderName] = channelFromPosition(sender.x / w, lx);
-    return m;
+    const p: Record<string, { x: number; y: number }> = {};
+    devices.forEach((d, i) => (p[d.name] = { x: nodes[i].x / w, y: nodes[i].y / h }));
+    if (showSender) p[senderName] = { x: sender.x / w, y: sender.y / h };
+    return surround(p, { x: listener.x / w, y: listener.y / h });
   });
-  $effect(() => onchannels?.(fromPos));
+  $effect(() => onplacements?.(fromPos));
 
   function chip(name: string): string | null {
-    const c = effectiveChannel(name, fromPos[name]);
-    return room.spatial || c !== 0 ? channelShort(c) : null;
+    const c = targetShort(name, fromPos[name]);
+    return room.spatial || c !== "ST" ? c : null;
   }
 
   function devLevel(d: DeviceView): Level {
@@ -236,8 +236,12 @@
   <svg class="wires" width={w} height={h} aria-hidden="true">
     {#if room.spatial}
       <line x1={listener.x} x2={listener.x} y1="0" y2={h} class="divide" />
-      <text x={listener.x - 14} y="28" text-anchor="end" class="side">L</text>
-      <text x={listener.x + 14} y="28" class="side">R</text>
+      <line x1="0" x2={w} y1={listener.y} y2={listener.y} class="divide" />
+      <text x={listener.x - 14} y="28" text-anchor="end" class="side">FL</text>
+      <text x={listener.x + 14} y="28" class="side">FR</text>
+      <text x={listener.x - 14} y={h - 12} text-anchor="end" class="side">RL</text>
+      <text x={listener.x + 14} y={h - 12} class="side">RR</text>
+      <text x={w - 10} y={listener.y - 8} text-anchor="end" class="side">{room.size.w} × {room.size.d} m</text>
     {/if}
     {#each cards as c, i (c.key)}
       {@const p = nodes[i]}

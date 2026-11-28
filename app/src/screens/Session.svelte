@@ -17,7 +17,7 @@
   import { groupStatus } from "../lib/groupStatus";
   import { liveApi, isWireless } from "../lib/api";
   import { startSpectra, stopSpectra } from "../lib/spectra";
-  import { room, setSpatial, setChoice, resetLayout, effectiveChannel, sessionRoster, type ChannelChoice } from "../lib/room.svelte";
+  import { room, setSpatial, setChoice, setRoomSize, resetLayout, effectiveTarget, sessionRoster, CH_MIX, type ChannelChoice, type Placement, type Target } from "../lib/room.svelte";
 
   let isLive = $derived(session.mode === "live");
   // A receive-only device (iOS) has no use for the simulator: always live.
@@ -88,33 +88,53 @@
     return sessionRoster().filter((n) => !mine.has(n) && !withData.has(n));
   });
 
-  // ── Room: channel per device from its position, applied by the sender ──
-  let posChannel = $state<Record<string, number>>({});
-  const sent = new Map<string, { c: number; t: number }>();
+  // ── Room: what each device plays from its position, applied by the sender ──
+  let placements = $state<Record<string, Placement>>({});
+  const targetKey = (x: Target) => ("mix" in x ? x.mix.join(",") : `c${x.channel}`);
+  function apply(id: string, x: Target) {
+    return "mix" in x ? liveApi.setMix(id, x.mix) : liveApi.setChannel(id, x.channel);
+  }
+  /** Whether a device's report already shows the target (a matrix can only
+   *  be confirmed as "some matrix": its exact values are re-sent below). */
+  const reached = (ch: number, x: Target) => ("mix" in x ? ch === CH_MIX : ch === x.channel);
+  const sent = new Map<string, { k: string; t: number }>();
   $effect(() => {
     if (!isLive || status?.role !== "sender") return;
     for (const d of allDevices(status)) {
-      const eff = effectiveChannel(d.name, posChannel[d.name]);
-      if (eff === d.channel) continue;
+      const x = effectiveTarget(d.name, placements[d.name]);
+      const k = targetKey(x);
       const last = sent.get(d.id);
-      if (last && last.c === eff && Date.now() - last.t < 2000) continue;
-      sent.set(d.id, { c: eff, t: Date.now() });
-      liveApi.setChannel(d.id, eff).catch(() => {});
+      // Resend a change at once; an unconfirmed one every 2 s; a matrix
+      // every 5 s anyway, in case one datagram was lost.
+      const age = last ? Date.now() - last.t : Infinity;
+      if (last && last.k === k && (reached(d.channel, x) ? !("mix" in x) || age < 5000 : age < 2000)) continue;
+      sent.set(d.id, { k, t: Date.now() });
+      apply(d.id, x).catch(() => {});
     }
   });
-  const choices: { v: ChannelChoice; key: "room.auto" | "room.stereo" | "room.left" | "room.right" | "room.mono" }[] = [
+  const choices: { v: ChannelChoice; key: "room.auto" | "room.stereo" | "room.left" | "room.right" | "room.mono" | "room.rearLeft" | "room.rearRight" }[] = [
     { v: "auto", key: "room.auto" },
     { v: 0, key: "room.stereo" },
     { v: 1, key: "room.left" },
     { v: 2, key: "room.right" },
     { v: 3, key: "room.mono" },
+    { v: 4, key: "room.rearLeft" },
+    { v: 5, key: "room.rearRight" },
   ];
   function choose(name: string, id: string, c: ChannelChoice) {
     setChoice(name, c);
     // A receiver's own screen applies its choice directly.
-    if (status?.role === "receiver") liveApi.setChannel(id, effectiveChannel(name, posChannel[name])).catch(() => {});
+    if (status?.role === "receiver") apply(id, effectiveTarget(name, placements[name])).catch(() => {});
   }
-  const chName = (c: number) => t((["room.stereo", "room.left", "room.right", "room.mono"] as const)[c] ?? "room.stereo");
+  function placeText(p: Placement | undefined): string {
+    if (!p) return t("room.stereo");
+    return `${p.label} · ${Math.round(p.angle)}° · ${p.dist.toFixed(1)} m`;
+  }
+  function sizeInput(which: "w" | "d", v: string) {
+    const n = Number(v);
+    if (!isFinite(n)) return;
+    setRoomSize(which === "w" ? n : room.size.w, which === "d" ? n : room.size.d);
+  }
   let isLocalSel = $derived(isLive && selectedKey === "local" && !!localView);
   let sel = $derived(isLocalSel ? localView : views.find((v) => v.key === selectedKey));
   let selIdx = $derived(views.findIndex((v) => v.key === selectedKey));
@@ -256,6 +276,15 @@
       <button class="room-toggle cut-br" class:on={room.spatial} aria-pressed={room.spatial} onclick={() => setSpatial(!room.spatial)} title={t("room.help")}>
         <span class="dot" aria-hidden="true"></span>{t("room.toggle")}
       </button>
+      {#if room.spatial}
+        <label class="room-size" title={t("room.sizeHelp")}>
+          <span class="micro">{t("room.size")}</span>
+          <input type="number" min="1" max="50" step="0.5" value={room.size.w} onchange={(e) => sizeInput("w", e.currentTarget.value)} aria-label={t("room.width")} />
+          <span aria-hidden="true">×</span>
+          <input type="number" min="1" max="50" step="0.5" value={room.size.d} onchange={(e) => sizeInput("d", e.currentTarget.value)} aria-label={t("room.depth")} />
+          <span class="micro">m</span>
+        </label>
+      {/if}
       <button class="room-reset" onclick={resetLayout}>{t("room.reset")}</button>
     </div>
     {#if group}
@@ -273,7 +302,7 @@
       showSender={!isLive || (status?.role ?? "idle") !== "idle"}
       liveBars={isLive && (status?.role ?? "idle") !== "idle"}
       senderKey={isLive && status?.local ? "local" : null}
-      onchannels={(m) => (posChannel = m)}
+      onplacements={(m) => (placements = m)}
       {emptyTitle}
       {emptyHelp}
       {emptySteps}
@@ -363,11 +392,11 @@
           </div>
           <p class="help">
             {#if choice === "auto"}
-              {room.spatial ? `${t("room.fromPosition")}: ${chName(posChannel[sel.name] ?? 0)}` : t("room.autoOff")}
+              {room.spatial ? `${t("room.fromPosition")}: ${placeText(placements[sel.name])}` : t("room.autoOff")}
             {:else}
               {t("room.fixed")}
             {/if}
-            {#if liveSel && liveSel.channel !== effectiveChannel(sel.name, posChannel[sel.name]) && status?.role === "sender"}· {t("room.applying")}{/if}
+            {#if liveSel && !reached(liveSel.channel, effectiveTarget(sel.name, placements[sel.name])) && status?.role === "sender"}· {t("room.applying")}{/if}
           </p>
         </section>
       {/if}
@@ -477,7 +506,7 @@
   .seg button:hover { color: var(--text-strong); }
   .seg button.on { background: var(--control); color: var(--on-control); font-weight: var(--ef-fw-bold); }
   .modes { grid-template-columns: 1fr 1fr; }
-  .seg5 { grid-template-columns: repeat(5, 1fr); }
+  .seg5 { grid-template-columns: repeat(4, 1fr); }
   .seg5 button { text-transform: none; letter-spacing: 0; }
 
   .label {
@@ -506,6 +535,8 @@
   @keyframes group-pulse { 50% { opacity: 0.35; } }
   @media (prefers-reduced-motion: reduce) { .group-status.aligning .dot { animation: none; } }
   @media (max-width: 760px) { .group-status { top: auto; bottom: var(--ef-space-3); left: var(--ef-space-3); right: auto; max-width: calc(100% - 2 * var(--ef-space-3)); } }
+  .room-size { display: flex; align-items: center; gap: 4px; height: 30px; padding: 0 8px; background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); }
+  .room-size input { width: 44px; height: 22px; border: 0; background: var(--surface, transparent); color: var(--text-strong); font: inherit; text-align: right; }
   .room-reset { border: 0; background: none; color: var(--text-muted); font-size: var(--ef-fs-caption); text-decoration: underline; cursor: pointer; }
   .help { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
   .field { display: flex; flex-direction: column; gap: var(--ef-space-2); }

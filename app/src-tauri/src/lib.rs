@@ -239,6 +239,11 @@ async fn live_set_volume(state: Live<'_>, id: String, volume: f32, muted: bool) 
 }
 
 #[tauri::command]
+async fn live_set_mix(state: Live<'_>, id: String, mix: [f32; 4]) -> Result<(), String> {
+    blocking!(state, |s| s.set_mix(id, mix))?
+}
+
+#[tauri::command]
 async fn live_set_channel(state: Live<'_>, id: String, channel: u8) -> Result<(), String> {
     blocking!(state, |s| s.set_channel(id, channel))?
 }
@@ -357,6 +362,7 @@ pub fn run() {
             live_set_delay,
             live_set_volume,
             live_set_channel,
+            live_set_mix,
             live_spectra,
             live_outputs,
             live_set_output,

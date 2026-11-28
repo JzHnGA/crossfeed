@@ -814,6 +814,23 @@ impl SenderHandle {
         Ok(())
     }
 
+    /// Set a receiver's 2×2 output matrix (room surround mode).
+    pub fn set_peer_mix(&self, addr: SocketAddr, m: [f32; 4]) -> Result<(), Error> {
+        let peers = self.shared.peers.lock().unwrap();
+        let peer = peers.get(&addr).ok_or("no such receiver")?;
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
+        Message::SetMix { session: self.session, m }.encode(&mut out);
+        peer.sealer.seal(&out, &mut sealed);
+        self.socket.send_to(&sealed, addr)?;
+        Ok(())
+    }
+
+    pub fn set_local_mix(&self, m: [f32; 4]) {
+        if let Some((_, l)) = &self.local {
+            l.set_mix(m);
+        }
+    }
+
     pub fn set_local_channel(&self, channel: crossfeed_core::packet::Channel) {
         if let Some((_, l)) = &self.local {
             l.set_channel(channel);

@@ -77,6 +77,8 @@ const KIND_LAYOUT: u8 = 17;
 /// Largest layout document that still fits a sealed datagram.
 pub const MAX_LAYOUT_BYTES: usize = 1200;
 const KIND_GROUP: u8 = 18;
+/// sender → receiver: 2×2 output matrix (room / surround mode).
+const KIND_SET_MIX: u8 = 19;
 /// Devices per group digest: keeps the datagram under [`MAX_DATAGRAM`]
 /// even with maximal names (a report is [`REPORT_LEN`] bytes, a name ≤ 64).
 pub const GROUP_MAX_DEVICES: usize = 7;
@@ -90,6 +92,8 @@ pub enum Channel {
     Left = 1,
     Right = 2,
     Mono = 3,
+    /// A free 2×2 matrix set with [`Message::SetMix`] (room surround mode).
+    Mix = 4,
 }
 
 impl Channel {
@@ -98,6 +102,7 @@ impl Channel {
             1 => Channel::Left,
             2 => Channel::Right,
             3 => Channel::Mono,
+            4 => Channel::Mix,
             _ => Channel::Stereo,
         }
     }
@@ -300,6 +305,9 @@ pub enum Message {
     SetOffset { session: u32, offset_ns: i64 },
     SetVolume { session: u32, volume: f32, muted: bool },
     SetChannel { session: u32, channel: Channel },
+    /// Play `[ll, lr, rl, rr]`: out_left = ll·L + lr·R, out_right = rl·L + rr·R.
+    /// Receivers that predate it reject the unknown kind and keep playing.
+    SetMix { session: u32, m: [f32; 4] },
     /// Calibration: raise the receiver's OS output volume to 100 % (`on`),
     /// or put it back as it was (`!on`).
     SysBoost { session: u32, on: bool },
@@ -429,6 +437,12 @@ impl Message {
             Message::SetChannel { session, channel } => {
                 put_common(out, KIND_SET_CHANNEL, *session);
                 out.push(*channel as u8);
+            }
+            Message::SetMix { session, m } => {
+                put_common(out, KIND_SET_MIX, *session);
+                for v in m {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
             }
             Message::SysBoost { session, on } => {
                 put_common(out, KIND_SYS_BOOST, *session);
@@ -613,6 +627,13 @@ impl Message {
                 let c = *buf.get(8).ok_or(DecodeError::TooShort)?;
                 Ok(Message::SetChannel { session, channel: Channel::from_u8(c) })
             }
+            KIND_SET_MIX => {
+                if buf.len() < COMMON_LEN + 16 {
+                    return Err(DecodeError::TooShort);
+                }
+                let m = core::array::from_fn(|i| f32::from_bits(u32_at(buf, 8 + 4 * i)));
+                Ok(Message::SetMix { session, m })
+            }
             KIND_SYS_BOOST => {
                 let on = *buf.get(8).ok_or(DecodeError::TooShort)?;
                 Ok(Message::SysBoost { session, on: on != 0 })
@@ -762,6 +783,8 @@ mod tests {
             Message::SetOffset { session: 7, offset_ns: -4_200_000 },
             Message::SetVolume { session: 7, volume: 0.35, muted: false },
             Message::SetChannel { session: 7, channel: Channel::Left },
+            Message::SetChannel { session: 7, channel: Channel::Mix },
+            Message::SetMix { session: 7, m: [0.8, -0.25, 0.0, 1.0] },
             Message::SysBoost { session: 7, on: true },
             Message::SysBoost { session: 7, on: false },
             Message::Layout { session: 7, version: 42, json: r#"{"pos":{"客厅":{"x":0.5,"y":0.25}}}"#.into() },

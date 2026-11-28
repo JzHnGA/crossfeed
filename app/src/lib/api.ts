@@ -183,6 +183,8 @@ export const liveApi = {
   setOffset: async (id: string, ms: number) => (need(), invoke<void>("live_set_offset", { id, ms })),
   setVolume: async (id: string, volume: number, muted: boolean) => (need(), invoke<void>("live_set_volume", { id, volume, muted })),
   setChannel: async (id: string, channel: number) => (need(), invoke<void>("live_set_channel", { id, channel })),
+  /** Room surround: `[ll, lr, rl, rr]` output matrix for one device. */
+  setMix: async (id: string, mix: [number, number, number, number]) => (need(), invoke<void>("live_set_mix", { id, mix })),
   /** `mic`: input device to listen with; null = the default microphone. */
   calibrate: async (mic: string | null = null) =>
     (need(), invoke<{ name: string; measuredDelayMs: number; offsetMs: number; status: string; spreadMs: number }[]>("live_calibrate", { mic })),
