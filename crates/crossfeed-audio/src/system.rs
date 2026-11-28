@@ -9,8 +9,20 @@ use crate::{Capture, CaptureRx, Error};
 
 #[cfg(target_os = "macos")]
 pub fn start_system_capture() -> Result<(Box<dyn Capture>, CaptureRx), Error> {
+    // With the Mac's output set to the Crossfeed device, everything plays
+    // into the driver: capture it there. That gives exact timestamps and
+    // lets the device report Crossfeed's delay to video players; a process
+    // tap of a device nobody hears would do neither.
+    if crate::default_output_name().is_some_and(|n| is_crossfeed_device(&n)) {
+        return start_hal_capture();
+    }
     let (cap, rx) = crate::mac_tap::ProcessTap::start()?;
     Ok((Box::new(cap), rx))
+}
+
+/// The Crossfeed virtual output device (hal/).
+pub fn is_crossfeed_device(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("crossfeed")
 }
 
 /// Capture from the Crossfeed virtual output device (HAL driver), macOS only.
@@ -52,7 +64,7 @@ pub fn is_virtual_output(name: &str) -> bool {
     let n = name.to_lowercase();
     // Crossfeed's own virtual device (hal/): playing the delayed copy into
     // it would loop straight back into capture and leave the Mac silent.
-    if n.trim() == "crossfeed" {
+    if is_crossfeed_device(&n) {
         return true;
     }
     [
