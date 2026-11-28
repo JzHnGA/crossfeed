@@ -297,8 +297,24 @@ async function act(f: () => Promise<void>): Promise<boolean> {
   }
 }
 
+const AV_TRIM_KEY = "crossfeed.avTrim";
+/** Lip-sync trim (ms) on top of the measured delay, remembered per machine. */
+export function savedAvTrim(): number {
+  const v = Number(localStorage.getItem(AV_TRIM_KEY) ?? 0);
+  return Number.isFinite(v) ? Math.max(-500, Math.min(500, v)) : 0;
+}
+export function setAvTrim(ms: number) {
+  ms = Math.max(-500, Math.min(500, Math.round(ms)));
+  localStorage.setItem(AV_TRIM_KEY, String(ms));
+  if (live.status) live.status.avTrimMs = ms;
+  liveApi.setAvTrim(ms).catch(fail);
+}
+
 export const startSend = (delayMs: number) =>
-  act(() => liveApi.startSender({ source: live.source, delayMs, localOffsetMs: 0, localVolume: 1, code: senderCode() }));
+  act(async () => {
+    await liveApi.setAvTrim(savedAvTrim()).catch(() => {});
+    return liveApi.startSender({ source: live.source, delayMs, localOffsetMs: 0, localVolume: 1, code: senderCode() });
+  });
 
 export function join() {
   const addr = live.manualAddr.trim() || live.pick;
