@@ -23,6 +23,7 @@ use crate::playback::Playback;
 use crossfeed_core::spectrum::{Analyzer, Bands};
 use crossfeed_core::watermark::{masking_amplitude, Gain, Watermark};
 use crate::secure::{answer_pairing, new_code, Opener, Sealer, MAX_PAIR_ATTEMPTS};
+use crate::sysmaster::SysMaster;
 use crate::{sock, Error};
 
 // The sender is split by concern; each file adds methods to `SenderHandle`
@@ -179,6 +180,8 @@ pub struct SenderHandle {
     socket: UdpSocket,
     threads: Vec<JoinHandle<()>>,
     local: Option<Local>,
+    /// Master volume on the OS volume of this machine's own output.
+    local_sys: Mutex<SysMaster>,
     /// Shared delay the user asked for; auto mode may raise it.
     base_delay_ns: AtomicI64,
     auto_delay: AtomicBool,
@@ -576,6 +579,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         socket,
         threads,
         local,
+        local_sys: Mutex::new(SysMaster::default()),
         base_delay_ns: AtomicI64::new(opts.target_delay_ns),
         auto_delay: AtomicBool::new(true),
         delay_reason: Mutex::new(String::new()),
@@ -754,9 +758,12 @@ impl SenderHandle {
     /// Call every few hundred ms from the owning thread: keeps the local
     /// output alive across device changes and adapts the shared delay.
     pub fn maintain(&self) {
-        if let Some((p, _)) = &self.local {
+        if let Some((p, l)) = &self.local {
             let mut p = p.lock().unwrap();
             p.maintain();
+            // Re-apply the master volume if the output changed. (Calibration
+            // runs on the same thread as this, so it never undoes a boost.)
+            self.local_sys.lock().unwrap().sync(&p.name(), l);
             self.shared.local_transport.store(p.transport() as u8, Ordering::Relaxed);
         }
         self.adapt_delay();
@@ -817,6 +824,27 @@ impl SenderHandle {
     /// The shared room layout `(version, JSON)`; version 0 = none yet.
     pub fn layout(&self) -> (u32, String) {
         self.shared.layout.lock().unwrap().clone()
+    }
+
+    /// Master volume: set a receiver's OS output volume.
+    pub fn set_peer_sys_volume(&self, addr: SocketAddr, level: f32) -> Result<(), Error> {
+        let peers = self.shared.peers.lock().unwrap();
+        let peer = peers.get(&addr).ok_or("no such receiver")?;
+        let (mut out, mut sealed) = (Vec::new(), Vec::new());
+        Message::SetSysVolume { session: self.session, level }.encode(&mut out);
+        peer.sealer.seal(&out, &mut sealed);
+        self.socket.send_to(&sealed, addr)?;
+        Ok(())
+    }
+
+    /// Master volume: this machine's own output's OS volume.
+    pub fn set_local_sys_volume(&self, level: f32) {
+        let mut sys = self.local_sys.lock().unwrap();
+        sys.set(level);
+        if let Some((p, l)) = &self.local {
+            let output = p.lock().unwrap().name();
+            sys.sync(&output, l);
+        }
     }
 
     /// Calibration: ask a receiver to raise its OS output volume to 100 %
