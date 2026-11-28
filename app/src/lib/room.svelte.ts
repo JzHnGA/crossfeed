@@ -5,8 +5,9 @@
 // Room mode is position-based surround: the stereo source is split into
 // four virtual sources (front L/R at ±30°, rear L/R at ±110° from a passive
 // matrix upmix) and each one is panned between the two real speakers
-// around it, by angle seen from the listener. Nearer speakers are turned
-// down (1/distance). Arrival-time differences are left to the microphone
+// around it, by angle seen from the listener. Position never changes a
+// device's loudness (each matrix is normalised on its own; volume stays
+// with the volume controls). Arrival-time differences are left to the microphone
 // calibration, which aligns sound at the microphone: run it with the mic
 // at the listening seat.
 
@@ -177,8 +178,6 @@ const CENTRE_DEG = 10;
 const REAR_DEG = 95;
 /** Rear upmix: Ls = REAR·(L − CROSS·R), Rs = REAR·(R − CROSS·L). */
 const CROSS = 0.5, REAR = 0.71;
-/** Quietest distance trim (near speakers are never cut more than this). */
-const MIN_DIST_GAIN = 0.3;
 
 const SOURCES: { angle: number; l: number; r: number }[] = [
   { angle: -30, l: 1, r: 0 },
@@ -188,6 +187,17 @@ const SOURCES: { angle: number; l: number; r: number }[] = [
 ];
 
 const wrap = (a: number) => ((a % 360) + 360) % 360;
+const angDist = (a: number, b: number) => Math.min(wrap(a - b), wrap(b - a));
+
+/** Add `g` × a virtual source to a speaker's matrix. */
+function feed(s: { angle: number; l: [number, number]; r: [number, number] }, src: (typeof SOURCES)[number], g: number) {
+  // A device straight ahead/behind keeps its own two speakers apart:
+  // left-side sources to its left output, right-side to its right.
+  const centre = Math.abs(s.angle) < CENTRE_DEG || Math.abs(s.angle) > 180 - CENTRE_DEG;
+  const toL = !centre || src.angle < 0, toR = !centre || src.angle > 0;
+  if (toL) (s.l[0] += g * src.l), (s.l[1] += g * src.r);
+  if (toR) (s.r[0] += g * src.l), (s.r[1] += g * src.r);
+}
 
 export interface Placement {
   mix: Mix;
@@ -234,26 +244,26 @@ export function surround(pos: Record<string, Pt>, listener: Pt): Record<string, 
         break;
       }
     }
-    for (const [s, g] of gains) {
-      // A device straight ahead/behind keeps its own two speakers apart:
-      // left-side sources to its left output, right-side to its right.
-      const centre = Math.abs(s.angle) < CENTRE_DEG || Math.abs(s.angle) > 180 - CENTRE_DEG;
-      const toL = !centre || src.angle < 0, toR = !centre || src.angle > 0;
-      if (toL) (s.l[0] += g * src.l), (s.l[1] += g * src.r);
-      if (toR) (s.r[0] += g * src.l), (s.r[1] += g * src.r);
-    }
+    for (const [s, g] of gains) feed(s, src, g);
   }
-  const far = Math.max(...spk.map((s) => s.dist));
-  let peak = 0;
-  const mixes = spk.map((s) => {
-    const k = Math.max(MIN_DIST_GAIN, s.dist / far);
-    const m: Mix = [s.l[0] * k, s.l[1] * k, s.r[0] * k, s.r[1] * k];
-    peak = Math.max(peak, Math.abs(m[0]) + Math.abs(m[1]), Math.abs(m[2]) + Math.abs(m[3]));
-    return m;
-  });
-  const norm = peak > 1 ? 1 / peak : 1;
-  spk.forEach((s, i) => {
-    out[s.name] = { mix: mixes[i].map((v) => Math.round(v * norm * 1000) / 1000) as Mix, label: roleLabel(s.angle), angle: s.angle, dist: s.dist };
+  // A speaker between two others can end up with no source at all; rather
+  // than fall silent it plays the source nearest its direction.
+  for (const s of spk) {
+    if (s.l.some((v) => v !== 0) || s.r.some((v) => v !== 0)) continue;
+    const near = SOURCES.filter((src) => rear || Math.abs(src.angle) <= 90).reduce((best, src) =>
+      angDist(src.angle, s.angle) < angDist(best.angle, s.angle) ? src : best,
+    );
+    feed(s, near, 1);
+  }
+  // Position decides WHAT a device plays, never how loud: each device's
+  // matrix is scaled on its own so its louder output peaks at full scale
+  // (no clipping, and no level change when it or another device moves).
+  // Loudness stays with the volume controls.
+  spk.forEach((s) => {
+    const m: Mix = [s.l[0], s.l[1], s.r[0], s.r[1]];
+    const peak = Math.max(Math.abs(m[0]) + Math.abs(m[1]), Math.abs(m[2]) + Math.abs(m[3]));
+    const k = peak > 1e-6 ? 1 / peak : 0;
+    out[s.name] = { mix: m.map((v) => Math.round(v * k * 1000) / 1000) as Mix, label: roleLabel(s.angle), angle: s.angle, dist: s.dist };
   });
   return out;
 }
