@@ -71,6 +71,50 @@ const SERVO_CLICK_SCALE: f32 = 0.6;
 /// renegotiation. Reported as "recalibrate" after it repeats, since the
 /// servo's bounded steps would take too long to converge on it.
 const SERVO_BIG_RESIDUAL_MS: f64 = 50.0;
+/// After a big residual on a wireless link, measure that device again this
+/// soon to confirm it (instead of waiting a full wireless interval).
+const SERVO_CONFIRM_INTERVAL: Duration = Duration::from_secs(5);
+/// Two big residuals within this of each other are the same latency jump.
+const JUMP_AGREE_MS: f64 = 15.0;
+/// Largest jump the servo takes in one go.
+const JUMP_MAX_MS: f64 = 400.0;
+
+/// What one measurement does to a device's trim.
+#[derive(Debug, PartialEq)]
+pub struct ServoStep {
+    /// Change to the device offset (ms), if any.
+    pub delta_ms: Option<f64>,
+    /// Accumulated servo trim after this step (ms).
+    pub trim_ms: f64,
+    /// Consecutive big-residual rounds after this step.
+    pub big_rounds: u32,
+    /// The whole residual was taken at once (a confirmed latency jump).
+    pub jumped: bool,
+}
+
+/// Decide one servo step. A Bluetooth/AirPlay link moves its latency in
+/// one go when it re-buffers or switches codec (often 50–250 ms), which the
+/// bounded per-round steps would take tens of minutes to follow. So on a
+/// wireless link, a big residual that a quick second measurement confirms
+/// (same within [`JUMP_AGREE_MS`]) is corrected in full at once, and the
+/// trim restarts from there. Wired links keep the bounded steps (a big
+/// residual there is a fault worth a recalibration, not a jump to follow).
+pub fn servo_step(residual_ms: f64, trim_ms: f64, wireless: bool, prev_big: Option<f64>) -> ServoStep {
+    let big = residual_ms.abs() > SERVO_BIG_RESIDUAL_MS;
+    if wireless && big {
+        if let Some(prev) = prev_big {
+            if (residual_ms - prev).abs() <= JUMP_AGREE_MS {
+                let delta = (-residual_ms).clamp(-JUMP_MAX_MS, JUMP_MAX_MS);
+                return ServoStep { delta_ms: Some(delta), trim_ms: 0.0, big_rounds: 0, jumped: true };
+            }
+        }
+        // First sighting (or the two disagree): confirm before moving.
+        return ServoStep { delta_ms: None, trim_ms, big_rounds: 1, jumped: false };
+    }
+    let delta = servo_correction(residual_ms, trim_ms, wireless);
+    let big_rounds = if big { prev_big.map_or(1, |_| 2) } else { 0 };
+    ServoStep { delta_ms: delta, trim_ms: trim_ms + delta.unwrap_or(0.0), big_rounds, jumped: false }
+}
 
 /// One servo step: correct a fraction of the residual, clamped per step and
 /// in total, with a dead zone so jitter is not chased. `residual_ms` is the
@@ -170,8 +214,16 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
     let mut measured_any = false;
     // A device not measured for its interval is due again.
     let due = |name: &str, wireless: bool, prev: &ServoState| -> bool {
-        let interval = if wireless { SERVO_INTERVAL_WIRELESS } else { SERVO_INTERVAL };
-        match prev.devices.iter().find(|d| d.name == name).and_then(|d| d.measured) {
+        let d = prev.devices.iter().find(|d| d.name == name);
+        let confirming = wireless && d.is_some_and(|d| d.big_rounds > 0);
+        let interval = if confirming {
+            SERVO_CONFIRM_INTERVAL
+        } else if wireless {
+            SERVO_INTERVAL_WIRELESS
+        } else {
+            SERVO_INTERVAL
+        };
+        match d.and_then(|d| d.measured) {
             Some(t) => t.elapsed() >= interval,
             None => true,
         }
@@ -182,8 +234,13 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
             entries.push(d.clone());
         }
     };
-    let prior = |name: &str, prev: &ServoState| -> (f64, u32) {
-        prev.devices.iter().find(|d| d.name == name).map(|d| (d.trim_ms, d.big_rounds)).unwrap_or((0.0, 0))
+    // Accumulated trim, and the last residual if it was a big one.
+    let prior = |name: &str, prev: &ServoState| -> (f64, Option<f64>) {
+        prev.devices
+            .iter()
+            .find(|d| d.name == name)
+            .map(|d| (d.trim_ms, (d.big_rounds > 0).then_some(d.residual_ms)))
+            .unwrap_or((0.0, None))
     };
 
     if has_local {
@@ -201,23 +258,25 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
             match servo_measure(shared, (cur_ms * 1e6).round() as i64, adaptive_ns, servo_clicks(wireless)) {
                 Some((residual_s, spread_s)) => {
                     let residual_ms = residual_s * 1e3;
-                    let (trim, big) = prior(local_name, &prev);
-                    let delta = servo_correction(residual_ms, trim, wireless);
-                    if let Some(d) = delta {
+                    let (trim, prev_big) = prior(local_name, &prev);
+                    let step = servo_step(residual_ms, trim, wireless, prev_big);
+                    if step.jumped {
+                        eprintln!("servo: {local_name} latency jumped {residual_ms:+.1} ms (confirmed), corrected at once");
+                    }
+                    if let Some(d) = step.delta_ms {
                         let new_ns = ((cur_ms + d) * 1e6).round() as i64;
                         shared.local_offset_ns.store(new_ns, Ordering::Relaxed);
                         if let Some(n) = &shared.local_net {
                             n.lock().unwrap().set_user_offset_ns(new_ns);
                         }
                     }
-                    let big_rounds = if residual_ms.abs() > SERVO_BIG_RESIDUAL_MS { big + 1 } else { 0 };
                     entries.push(ServoDevice {
                         name: local_name.to_string(),
                         residual_ms,
                         spread_ms: spread_s * 1e3,
-                        trim_ms: trim + delta.unwrap_or(0.0),
+                        trim_ms: step.trim_ms,
                         measured: Some(Instant::now()),
-                        big_rounds,
+                        big_rounds: step.big_rounds,
                     });
                 }
                 None => {
@@ -237,9 +296,12 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
         match servo_measure(shared, (offset_ms * 1e6) as i64, (adaptive_ms * 1e6) as i64, servo_clicks(wireless)) {
             Some((residual_s, spread_s)) => {
                 let residual_ms = residual_s * 1e3;
-                let (trim, big) = prior(&name, &prev);
-                let delta = servo_correction(residual_ms, trim, wireless);
-                if let Some(d) = delta {
+                let (trim, prev_big) = prior(&name, &prev);
+                let step = servo_step(residual_ms, trim, wireless, prev_big);
+                if step.jumped {
+                    eprintln!("servo: {name} latency jumped {residual_ms:+.1} ms (confirmed), corrected at once");
+                }
+                if let Some(d) = step.delta_ms {
                     let new_offset_ns = ((offset_ms + d) * 1e6).round() as i64;
                     let (mut out, mut sealed) = (Vec::new(), Vec::new());
                     Message::SetOffset { session: shared.session, offset_ns: new_offset_ns }.encode(&mut out);
@@ -249,14 +311,13 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
                         let _ = socket.send_to(&sealed, addr);
                     }
                 }
-                let big_rounds = if residual_ms.abs() > SERVO_BIG_RESIDUAL_MS { big + 1 } else { 0 };
                 entries.push(ServoDevice {
                     name,
                     residual_ms,
                     spread_ms: spread_s * 1e3,
-                    trim_ms: trim + delta.unwrap_or(0.0),
+                    trim_ms: step.trim_ms,
                     measured: Some(Instant::now()),
-                    big_rounds,
+                    big_rounds: step.big_rounds,
                 });
             }
             None => {
@@ -354,5 +415,30 @@ mod tests {
         let d = servo_correction(-600.0, 149.5, true).unwrap();
         assert!((d - 0.5).abs() < 1e-9);
         assert_eq!(servo_correction(-600.0, 150.0, true), None);
+    }
+
+    #[test]
+    fn wireless_latency_jump_is_confirmed_then_taken_whole() {
+        // AirPods switch codec: 180 ms later than scheduled. First sighting
+        // only arms the confirmation.
+        let s1 = servo_step(180.0, 3.0, true, None);
+        assert_eq!(s1, ServoStep { delta_ms: None, trim_ms: 3.0, big_rounds: 1, jumped: false });
+        // A second measurement agrees: the whole residual goes at once and
+        // the trim restarts from there.
+        let s2 = servo_step(176.0, s1.trim_ms, true, Some(180.0));
+        assert_eq!(s2, ServoStep { delta_ms: Some(-176.0), trim_ms: 0.0, big_rounds: 0, jumped: true });
+        // Two big readings that disagree (a bad measurement): no jump,
+        // re-arm with the newer one.
+        let s3 = servo_step(-120.0, 0.0, true, Some(180.0));
+        assert!(!s3.jumped && s3.delta_ms.is_none() && s3.big_rounds == 1);
+        // Absurd jumps are clamped.
+        assert_eq!(servo_step(900.0, 0.0, true, Some(905.0)).delta_ms, Some(-400.0));
+        // Wired links never jump: bounded step, counted towards "recalibrate".
+        let w = servo_step(180.0, 0.0, false, Some(180.0));
+        assert!(!w.jumped && w.delta_ms == Some(-0.5) && w.big_rounds == 2);
+        // Small residuals behave as before.
+        let n = servo_step(1.2, 0.0, true, None);
+        assert_eq!(n.delta_ms, servo_correction(1.2, 0.0, true));
+        assert_eq!(n.big_rounds, 0);
     }
 }

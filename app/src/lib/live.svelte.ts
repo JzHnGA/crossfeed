@@ -81,9 +81,21 @@ const AUTOJOIN_RETRY_MS = 30_000;
 /** How often an idle auto-connecting app rescans the network for senders. */
 const IDLE_SCAN_MS = 5_000;
 let lastScanAt = 0;
-export function savedOffset(name: string): number | null {
-  const v = localStorage.getItem(OFFSET_KEY + name);
-  return v === null ? null : Number(v);
+// Offsets are remembered per device AND output: the same computer needs a
+// very different trim on its built-in speakers than on AirPods (Bluetooth
+// adds 100–250 ms the driver does not fully report). The name-only key is
+// the older format, still read as a fallback.
+const offsetKey = (name: string, output?: string | null) => OFFSET_KEY + name + (output ? `\u0001${output}` : "");
+function readNum(key: string): number | null {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? null : Number(v);
+  } catch {
+    return null;
+  }
+}
+export function savedOffset(name: string, output?: string | null): number | null {
+  return (output ? readNum(offsetKey(name, output)) : null) ?? readNum(offsetKey(name));
 }
 export function savedVolume(name: string): { volume: number; muted: boolean } | null {
   const v = localStorage.getItem(VOLUME_KEY + name);
@@ -91,9 +103,13 @@ export function savedVolume(name: string): { volume: number; muted: boolean } | 
   const [vol, m] = v.split(",");
   return { volume: Number(vol), muted: m === "1" };
 }
-function saveOffset(name: string, ms: number) {
-  if (ms === 0) localStorage.removeItem(OFFSET_KEY + name);
-  else localStorage.setItem(OFFSET_KEY + name, String(ms));
+function saveOffset(name: string, ms: number, output?: string | null) {
+  try {
+    for (const key of output ? [offsetKey(name, output), offsetKey(name)] : [offsetKey(name)]) {
+      if (ms === 0) localStorage.removeItem(key);
+      else localStorage.setItem(key, String(ms));
+    }
+  } catch {}
 }
 function saveVolume(name: string, volume: number, muted: boolean) {
   if (volume === 1 && !muted) localStorage.removeItem(VOLUME_KEY + name);
@@ -111,6 +127,8 @@ let lastDelayEdit = 0;
 /** Called with the session's real shared delay; the UI shows it unless the user is dragging. */
 export const delaySync = { apply: (_ms: number) => {} };
 const restored = new Set<string>();
+/** Per device id: the output it was on and the offset we last saw or set. */
+const seen = new Map<string, { output: string; offset: number; quietUntil: number }>();
 
 function fail(e: unknown) {
   if (e instanceof NotInTauriError) live.notTauri = true;
@@ -128,10 +146,9 @@ async function poll() {
     // bring its level to base × master (a device that joins later follows
     // the master like the rest).
     for (const d of all) {
+      trackOffset(d);
       if (restored.has(d.id)) continue;
       restored.add(d.id);
-      const o = savedOffset(d.name);
-      if (o !== null && Math.abs(o - d.offsetMs) > 0.05) liveApi.setOffset(d.id, o).catch(fail);
       const v = effectiveVolume(d.name);
       if (Math.abs(v.volume - d.volume) > 0.005 || v.muted !== d.muted) apply(d.id, v.volume, v.muted);
     }
@@ -265,6 +282,7 @@ async function act(f: () => Promise<void>): Promise<boolean> {
   live.busy = true;
   live.error = "";
   restored.clear();
+  seen.clear();
   try {
     await f();
     await poll();
@@ -307,9 +325,38 @@ function find(id: string) {
   return allDevices(live.status).find((x) => x.id === id);
 }
 
+/**
+ * Keep each device's trim tied to the output it plays on. When a device
+ * first appears, or switches output (say speakers → AirPods), restore the
+ * trim remembered for that output. Otherwise, when the trim changes under
+ * us (calibration, the servo following a Bluetooth latency jump), remember
+ * it, so the next session on that output starts where this one ended.
+ */
+function trackOffset(d: LiveDevice) {
+  const now = Date.now();
+  const prev = seen.get(d.id);
+  if (!prev || prev.output !== d.output) {
+    const o = savedOffset(d.name, d.output);
+    if (o !== null && Math.abs(o - d.offsetMs) > 0.05) {
+      liveApi.setOffset(d.id, o).catch(fail);
+      seen.set(d.id, { output: d.output, offset: o, quietUntil: now + 2000 });
+      return;
+    }
+    seen.set(d.id, { output: d.output, offset: d.offsetMs, quietUntil: now });
+    return;
+  }
+  if (now < prev.quietUntil) return; // our own write is still landing
+  if (Math.abs(d.offsetMs - prev.offset) > 0.05) {
+    prev.offset = d.offsetMs;
+    saveOffset(d.name, d.offsetMs, d.output);
+  }
+}
+
 export function setOffset(id: string, name: string, ms: number) {
-  saveOffset(name, ms);
   const d = find(id);
+  saveOffset(name, ms, d?.output);
+  const s = seen.get(id);
+  if (s) Object.assign(s, { offset: ms, quietUntil: Date.now() + 2000 });
   if (d) d.offsetMs = ms; // optimistic; the next poll confirms
   debounce("o" + id, () => liveApi.setOffset(id, ms).catch(fail));
 }
