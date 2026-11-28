@@ -154,6 +154,7 @@ async function poll() {
     }
     if (![...all, ...(s.peers ?? [])].some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? s.local?.id ?? null;
     syncLayout(s);
+    syncWatermark(s);
     // Keep looking for the remembered sender while idle, so auto-connect
     // fires even when the sender starts after this app.
     if (live.autoConnect && s.role === "idle" && !live.scanning && Date.now() - lastScanAt > IDLE_SCAN_MS) void scan();
@@ -494,6 +495,30 @@ export function removeOutput(id: string) {
 export function setPlayHere(on: boolean) {
   const me = live.status?.devices.find((d) => d.kind === "self");
   if (me) setVolume(me.id, me.name, me.volume, !on);
+}
+
+// ── Inaudible watermark (experimental) ──
+// A per-app preference: every send session starts with it as last chosen.
+const WATERMARK_KEY = "crossfeed.watermark";
+export const watermarkPref = $state({ on: readPref() });
+function readPref(): boolean {
+  try {
+    return localStorage.getItem(WATERMARK_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function syncWatermark(s: LiveStatus) {
+  if (s.role !== "sender" || !s.watermark) return;
+  if (s.watermark.enabled !== watermarkPref.on) liveApi.setWatermark(watermarkPref.on).catch(() => {});
+}
+export function setWatermark(on: boolean) {
+  watermarkPref.on = on;
+  try {
+    localStorage.setItem(WATERMARK_KEY, on ? "1" : "0");
+  } catch {}
+  if (live.status?.watermark) live.status.watermark.enabled = on;
+  liveApi.setWatermark(on).then(poll).catch(fail);
 }
 
 export function setAutoDelay(on: boolean) {

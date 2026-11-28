@@ -15,6 +15,7 @@
   import { level, formatUs, SYNC_TOLERANCE_US } from "../lib/levels";
   import { fromSim, fromLive, type DeviceView } from "../lib/view";
   import { groupStatus } from "../lib/groupStatus";
+  import { watermarkLine } from "../lib/watermarkLine";
   import { liveApi, isWireless } from "../lib/api";
   import { startSpectra, stopSpectra } from "../lib/spectra";
   import { room, setSpatial, setChoice, resetLayout, effectiveChannel, sessionRoster, type ChannelChoice } from "../lib/room.svelte";
@@ -76,6 +77,18 @@
     if (!group) return "";
     const key = group.state === "problem" ? (group.reason === "out" ? "group.out" : "group.underrun") : group.state === "aligning" ? "group.aligning" : "group.synced";
     return t(key).replace("{n}", String(group.count)).replace("{name}", group.device ?? "");
+  });
+  /** The watermark is inaudible by design, so say what it is doing. */
+  let wm = $derived(isLive && status?.role === "sender" ? watermarkLine(status.watermark) : null);
+  let wmText = $derived.by(() => {
+    if (!wm) return "";
+    switch (wm.kind) {
+      case "error": return t("wm.error");
+      case "quiet": return t("wm.quiet");
+      case "listening": return t("wm.listening").replace("{db}", String(wm.db));
+      case "heard": return t("wm.heard").replace("{db}", String(wm.db)).replace("{h}", String(wm.heard)).replace("{n}", String(wm.count));
+      case "fixed": return t("wm.fixed").replace("{name}", wm.name).replace("{ms}", (wm.ms >= 0 ? "+" : "") + wm.ms.toFixed(1));
+    }
   });
   /** Session devices this screen has no live data for (from the shared
    * roster): drawn read-only on a receiver's stage. The sender itself is
@@ -258,10 +271,19 @@
       </button>
       <button class="room-reset" onclick={resetLayout}>{t("room.reset")}</button>
     </div>
-    {#if group}
-      <p class="group-status cut-br {group.state}" role="status" aria-live="polite">
-        <span class="dot" aria-hidden="true"></span>{groupText}
-      </p>
+    {#if group || wm}
+      <div class="stage-status">
+        {#if group}
+          <p class="group-status cut-br {group.state}" role="status" aria-live="polite">
+            <span class="dot" aria-hidden="true"></span>{groupText}
+          </p>
+        {/if}
+        {#if wm}
+          <p class="wm-status cut-br {wm.kind}" role="status" title={t("wm.help")}>
+            <span class="wave" aria-hidden="true"></span>{wmText}
+          </p>
+        {/if}
+      </div>
     {/if}
     <Topology
       devices={views}
@@ -498,14 +520,23 @@
   .room-toggle .dot { width: 10px; height: 10px; box-shadow: inset 0 0 0 2px var(--text-muted); }
   .room-toggle.on { background: var(--control); color: var(--on-control); }
   .room-toggle.on .dot { background: var(--action); box-shadow: none; }
-  .group-status { position: absolute; top: var(--ef-space-3); right: var(--ef-space-3); z-index: 6; margin: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; max-width: 45%; background: var(--control-dark); color: var(--text-strong); font-size: var(--ef-fs-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stage-status { position: absolute; top: var(--ef-space-3); right: var(--ef-space-3); z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 45%; pointer-events: none; }
+  .stage-status > p { pointer-events: auto; }
+  .wm-status { margin: 0; display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; max-width: 100%; background: var(--control-dark); color: var(--text-muted); font-size: var(--ef-fs-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wm-status .wave { width: 12px; height: 8px; flex: none; background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 4px); opacity: 0.8; }
+  .wm-status.heard, .wm-status.listening { color: var(--text-strong); }
+  .wm-status.heard .wave { color: var(--locked); }
+  .wm-status.fixed { color: var(--text-strong); box-shadow: inset var(--ef-accent-bar) 0 0 var(--trace); }
+  .wm-status.fixed .wave { color: var(--trace); }
+  .wm-status.error { box-shadow: inset var(--ef-accent-bar) 0 0 var(--critical); }
+  .group-status { margin: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; max-width: 100%; background: var(--control-dark); color: var(--text-strong); font-size: var(--ef-fs-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .group-status .dot { width: 10px; height: 10px; flex: none; background: var(--locked); }
   .group-status.aligning .dot { background: var(--text-muted); animation: group-pulse 1.2s ease-in-out infinite; }
   .group-status.problem { box-shadow: inset var(--ef-accent-bar) 0 0 var(--critical); }
   .group-status.problem .dot { background: var(--critical); }
   @keyframes group-pulse { 50% { opacity: 0.35; } }
   @media (prefers-reduced-motion: reduce) { .group-status.aligning .dot { animation: none; } }
-  @media (max-width: 760px) { .group-status { top: auto; bottom: var(--ef-space-3); left: var(--ef-space-3); right: auto; max-width: calc(100% - 2 * var(--ef-space-3)); } }
+  @media (max-width: 760px) { .stage-status { top: auto; bottom: var(--ef-space-3); left: var(--ef-space-3); right: auto; align-items: flex-start; max-width: calc(100% - 2 * var(--ef-space-3)); } }
   .room-reset { border: 0; background: none; color: var(--text-muted); font-size: var(--ef-fs-caption); text-decoration: underline; cursor: pointer; }
   .help { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
   .field { display: flex; flex-direction: column; gap: var(--ef-space-2); }
