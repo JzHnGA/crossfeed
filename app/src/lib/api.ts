@@ -118,6 +118,28 @@ export interface Spectra {
   devices: { id: string; bands: number[]; muted: boolean }[];
 }
 
+export interface WatermarkDevice {
+  name: string;
+  /** The microphone heard this device's watermark in the last few readings. */
+  heard: boolean;
+  residualMs: number | null;
+  snr: number;
+  trimMs: number;
+  /** Last offset change the watermark made (ms), and how long ago (s). */
+  lastFixMs: number | null;
+  lastFixAgoS: number | null;
+}
+
+export interface WatermarkStatus {
+  enabled: boolean;
+  /** null while gated off (quiet music: nothing to hide it in). */
+  levelDbfs: number | null;
+  listening: boolean;
+  lastRoundAgoS: number | null;
+  devices: WatermarkDevice[];
+  error: string | null;
+}
+
 export interface LiveStatus {
   role: "idle" | "sender" | "receiver";
   name: string;
@@ -138,6 +160,8 @@ export interface LiveStatus {
     devices: { name: string; residualMs: number; spreadMs: number; trimMs: number; recalibrate: boolean }[];
     error: string | null;
   } | null;
+  /** Sender only: the inaudible watermark and its microphone tracking. */
+  watermark: WatermarkStatus | null;
   local: LiveDevice | null;
   autoDelay: boolean;
   delayReason: string;
@@ -201,5 +225,7 @@ export const liveApi = {
   setAutoDelay: async (on: boolean) => (need(), invoke<void>("live_set_auto_delay", { on })),
   /** Real-time trim servo: quiet periodic clicks keep offsets on target. */
   setServo: async (on: boolean) => (need(), invoke<void>("live_set_servo", { on })),
+  /** Inaudible watermark: marks each device's stream and lets the mic keep them in sync. */
+  setWatermark: async (on: boolean) => (need(), invoke<void>("live_set_watermark", { on })),
   setDelay: async (ms: number) => (need(), invoke<void>("live_set_delay", { ms })),
 };

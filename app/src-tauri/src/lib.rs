@@ -289,6 +289,13 @@ async fn live_set_servo(state: Live<'_>, on: bool) -> Result<(), String> {
     blocking!(state, |s| s.set_servo(on))?
 }
 
+/// Turn the inaudible watermark and its microphone tracking on or off
+/// (sender, experimental).
+#[tauri::command]
+async fn live_set_watermark(state: Live<'_>, on: bool) -> Result<(), String> {
+    blocking!(state, |s| s.set_watermark(on))?
+}
+
 #[tauri::command]
 async fn live_calibrate(state: Live<'_>, mic: Option<String>) -> Result<Vec<live::CalibrationResult>, String> {
     blocking!(state, |s| s.calibrate(mic))?
@@ -371,6 +378,7 @@ pub fn run() {
             live_set_layout,
             live_set_auto_delay,
             live_set_servo,
+            live_set_watermark,
             live_calibrate,
             live_verify_calibration,
             live_inputs,

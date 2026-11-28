@@ -145,6 +145,32 @@ pub struct ServoDeviceStatus {
     pub recalibrate: bool,
 }
 
+/// Inaudible watermark status (sender side): its level, and per device
+/// whether the microphone hears it and what it last corrected.
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WatermarkStatus {
+    pub enabled: bool,
+    /// `None` while gated off (quiet music).
+    pub level_dbfs: Option<f64>,
+    pub listening: bool,
+    pub last_round_ago_s: Option<f64>,
+    pub devices: Vec<WatermarkDeviceStatus>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct WatermarkDeviceStatus {
+    pub name: String,
+    pub heard: bool,
+    pub residual_ms: Option<f64>,
+    pub snr: f64,
+    pub trim_ms: f64,
+    pub last_fix_ms: Option<f64>,
+    pub last_fix_ago_s: Option<f64>,
+}
+
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveStatus {
@@ -173,6 +199,8 @@ pub struct LiveStatus {
     /// Sender only: real-time trim servo status (enabled, last round,
     /// per-device residuals/trims). `None` when the session is not a sender.
     pub servo: Option<ServoStatus>,
+    /// Sender only: inaudible watermark status.
+    pub watermark: Option<WatermarkStatus>,
     /// Sender only: this machine's own in-sync speakers.
     pub local: Option<LiveDevice>,
     /// Sender only: spectrum of the captured source.
@@ -228,6 +256,8 @@ enum Cmd {
     AutoDelay(bool, Reply<Result<(), String>>),
     /// Enable/disable the real-time trim servo.
     Servo(bool, Reply<Result<(), String>>),
+    /// Turn the inaudible watermark (and its mic tracking) on or off.
+    Watermark(bool, Reply<Result<(), String>>),
     /// Microphone to listen with (`None` = the default input).
     Calibrate(Option<String>, Reply<Result<Vec<CalibrationResult>, String>>),
     /// Re-measure with current offsets: `measured_delay_ms` is the residual.
@@ -298,6 +328,10 @@ impl LiveService {
     }
     pub fn set_servo(&self, on: bool) -> Result<(), String> {
         self.call(|t| Cmd::Servo(on, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+
+    pub fn set_watermark(&self, on: bool) -> Result<(), String> {
+        self.call(|t| Cmd::Watermark(on, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn spectra(&self) -> Spectra {
         self.call(Cmd::Spectra).unwrap_or_default()
@@ -607,6 +641,16 @@ impl Actor {
                         Ok(())
                     }
                     _ => Err("the servo runs on the sender".into()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Watermark(on, reply) => {
+                let r = match &self.session {
+                    Session::Sender { handle, .. } => {
+                        handle.set_watermark(on);
+                        Ok(())
+                    }
+                    _ => Err("the watermark runs on the sender".into()),
                 };
                 let _ = reply.send(r);
             }
@@ -1014,6 +1058,27 @@ impl Actor {
                         })
                         .collect(),
                     error: st.error,
+                });
+                let w = handle.watermark_status();
+                s.watermark = Some(WatermarkStatus {
+                    enabled: w.enabled,
+                    level_dbfs: w.level_dbfs,
+                    listening: w.listening,
+                    last_round_ago_s: w.last_round_ago_s,
+                    devices: w
+                        .devices
+                        .into_iter()
+                        .map(|d| WatermarkDeviceStatus {
+                            name: d.name,
+                            heard: d.heard,
+                            residual_ms: d.residual_ms,
+                            snr: d.snr,
+                            trim_ms: d.trim_ms,
+                            last_fix_ms: d.last_fix_ms,
+                            last_fix_ago_s: d.last_fix_ago_s,
+                        })
+                        .collect(),
+                    error: w.error,
                 });
                 let (v, json) = handle.layout();
                 (s.layout_version, s.layout) = (v, (v > 0).then_some(json));
