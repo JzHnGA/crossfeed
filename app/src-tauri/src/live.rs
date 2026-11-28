@@ -992,8 +992,11 @@ impl Actor {
                 // sender (a re-paired receiver's stale entry, dropped by
                 // senders running this fix) is shown once as well.
                 let mut seen: std::collections::HashSet<String> = v.iter().map(|d| d.name.clone()).collect();
-                let peers = handle
-                    .group()
+                // Sorted here too: senders before this fix relay the group
+                // freshest-first, an order that changes with every report.
+                let mut group = handle.group();
+                group.sort_by(|a, b| a.name.cmp(&b.name));
+                let peers = group
                     .into_iter()
                     .filter(|g| seen.insert(g.name.clone()))
                     .map(|g| live_device_from_report(format!("peer:{}", g.name), g.name, &g.report))
