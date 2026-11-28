@@ -21,3 +21,8 @@ rtrb = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Device name from UIKit (gethostname is "localhost" on iOS 16+).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString"] }
