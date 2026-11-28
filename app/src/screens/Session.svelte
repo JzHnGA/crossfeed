@@ -18,7 +18,7 @@
   import { watermarkLine } from "../lib/watermarkLine";
   import { liveApi, isWireless } from "../lib/api";
   import { startSpectra, stopSpectra } from "../lib/spectra";
-  import { room, setSpatial, setChoice, setRoomSize, resetLayout, effectiveTarget, sessionRoster, CH_MIX, type ChannelChoice, type Placement, type Target } from "../lib/room.svelte";
+  import { room, setSpatial, setChoice, setRoomSize, resetLayout, DEFAULT_SIZE, isDefaultSize, effectiveTarget, sessionRoster, CH_MIX, type ChannelChoice, type Placement, type Target } from "../lib/room.svelte";
 
   let isLive = $derived(session.mode === "live");
   // A receive-only device (iOS) has no use for the simulator: always live.
@@ -142,6 +142,13 @@
   function placeText(p: Placement | undefined): string {
     if (!p) return t("room.stereo");
     return `${p.label} · ${Math.round(p.angle)}° · ${p.dist.toFixed(1)} m`;
+  }
+  // Default room size unless the user picks Custom (or a shared layout already has another size).
+  let customSize = $state(!isDefaultSize(room.size));
+  $effect(() => { if (!isDefaultSize(room.size)) customSize = true; });
+  function sizeMode(v: string) {
+    customSize = v === "custom";
+    if (!customSize) setRoomSize(DEFAULT_SIZE.w, DEFAULT_SIZE.d);
   }
   function sizeInput(which: "w" | "d", v: string) {
     const n = Number(v);
@@ -290,13 +297,19 @@
         <span class="dot" aria-hidden="true"></span>{t("room.toggle")}
       </button>
       {#if room.spatial}
-        <label class="room-size" title={t("room.sizeHelp")}>
+        <div class="room-size" title={t("room.sizeHelp")}>
           <span class="micro">{t("room.size")}</span>
+          <select class="size-mode" value={customSize ? "custom" : "default"} onchange={(e) => sizeMode(e.currentTarget.value)} aria-label={t("room.sizeMode")}>
+            <option value="default">{t("room.sizeDefault")} · {DEFAULT_SIZE.w} × {DEFAULT_SIZE.d} m</option>
+            <option value="custom">{t("room.sizeCustom")}</option>
+          </select>
+          {#if customSize}
           <input type="number" min="1" max="50" step="0.5" value={room.size.w} onchange={(e) => sizeInput("w", e.currentTarget.value)} aria-label={t("room.width")} />
-          <span aria-hidden="true">×</span>
+          <span class="x" aria-hidden="true">×</span>
           <input type="number" min="1" max="50" step="0.5" value={room.size.d} onchange={(e) => sizeInput("d", e.currentTarget.value)} aria-label={t("room.depth")} />
           <span class="micro">m</span>
-        </label>
+          {/if}
+        </div>
       {/if}
       <button class="room-reset" onclick={resetLayout}>{t("room.reset")}</button>
     </div>
@@ -544,7 +557,8 @@
   .out-now .muted { color: var(--text-muted); }
   .bt { padding: 0 6px; background: var(--data); color: var(--surface-base); font-size: var(--ef-fs-micro); font-weight: var(--ef-fw-bold); letter-spacing: 0.06em; text-transform: uppercase; }
   .try { align-self: flex-start; }
-  .room-bar { position: absolute; top: var(--ef-space-3); left: var(--ef-space-3); z-index: 6; display: flex; gap: var(--ef-space-2); align-items: center; }
+  .room-bar { position: absolute; top: var(--ef-space-3); left: var(--ef-space-3); z-index: 6; display: flex; flex-wrap: wrap; gap: var(--ef-space-2); align-items: center; max-width: calc(100% - 2 * var(--ef-space-3)); }
+  .room-bar > * { flex: none; }
   .room-toggle { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; border: 0; background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); cursor: pointer; }
   .room-toggle .dot { width: 10px; height: 10px; box-shadow: inset 0 0 0 2px var(--text-muted); }
   .room-toggle.on { background: var(--control); color: var(--on-control); }
@@ -566,9 +580,16 @@
   @keyframes group-pulse { 50% { opacity: 0.35; } }
   @media (prefers-reduced-motion: reduce) { .group-status.aligning .dot { animation: none; } }
   @media (max-width: 760px) { .stage-status { top: auto; bottom: var(--ef-space-3); left: var(--ef-space-3); right: auto; align-items: flex-start; max-width: calc(100% - 2 * var(--ef-space-3)); } }
-  .room-size { display: flex; align-items: center; gap: 4px; height: 30px; padding: 0 8px; background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); }
-  .room-size input { width: 44px; height: 22px; border: 0; background: var(--surface, transparent); color: var(--text-strong); font: inherit; text-align: right; }
-  .room-reset { border: 0; background: none; color: var(--text-muted); font-size: var(--ef-fs-caption); text-decoration: underline; cursor: pointer; }
+  .room-size { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); white-space: nowrap; }
+  .room-size .micro { margin-right: 2px; }
+  .room-size .x { color: var(--text-muted); }
+  .room-size .size-mode { height: 22px; padding: 0 4px; border: 0; box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--surface-base); color: var(--text-strong); font: inherit; cursor: pointer; }
+  /* No native spinners: on macOS/Windows they overlap the digits at this width. */
+  .room-size input { box-sizing: content-box; width: 4ch; height: 22px; padding: 0 6px; border: 0; box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--surface-base); color: var(--text-strong); font: inherit; font-variant-numeric: tabular-nums; text-align: center; appearance: textfield; -moz-appearance: textfield; }
+  .room-size input::-webkit-inner-spin-button, .room-size input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .room-size input:focus-visible { outline: 2px solid var(--action); outline-offset: 0; }
+  .room-reset { height: 30px; padding: 0 10px; border: 0; background: var(--control-dark); color: var(--text); font-size: var(--ef-fs-caption); white-space: nowrap; cursor: pointer; }
+  .room-reset:hover { color: var(--text-strong); text-decoration: underline; }
   .help { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
   .field { display: flex; flex-direction: column; gap: var(--ef-space-2); }
   .field input[type="range"] { width: 100%; accent-color: var(--text-strong); }
