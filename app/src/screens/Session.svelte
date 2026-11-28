@@ -18,6 +18,7 @@
   import { watermarkLine } from "../lib/watermarkLine";
   import { liveApi, isWireless } from "../lib/api";
   import { startSpectra, stopSpectra } from "../lib/spectra";
+  import { ui } from "../lib/ui.svelte";
   import { room, setSpatial, setChoice, setRoomSize, resetLayout, DEFAULT_SIZE, isDefaultSize, effectiveTarget, sessionRoster, CH_MIX, type ChannelChoice, type Placement, type Target } from "../lib/room.svelte";
 
   let isLive = $derived(session.mode === "live");
@@ -219,6 +220,26 @@
     } else if (session.selected !== null) session.offsetsMs[session.selected] = ms;
   }
 
+  // ── Phone: which section is on screen ──
+  // A receive-only device that has not joined opens on Connect; joining
+  // shows the room; leaving goes back to Connect.
+  let role = $derived(status?.role ?? "idle");
+  let paneChosen = false;
+  let prevRole = "idle";
+  $effect(() => {
+    const r = role;
+    if (!paneChosen && status && !live.canSend) {
+      paneChosen = true;
+      if (r === "idle") ui.pane = "relay";
+    } else if (prevRole === "idle" && r !== "idle") ui.pane = "room";
+    else if (prevRole !== "idle" && r === "idle" && !live.canSend) ui.pane = "relay";
+    prevRole = r;
+  });
+  // Devices section on a phone: never open on an empty detail panel.
+  $effect(() => {
+    if (ui.compact && !sel && views.length) select(views[0].key);
+  });
+
   // Simulation finished: the accent passes through the run button once.
   let justDone = $state(false);
   let wasRunning = false;
@@ -231,7 +252,7 @@
   });
 </script>
 
-<div class="session" class:join-first={!live.canSend && (status?.role ?? "idle") === "idle"}>
+<div class="session" class:join-first={!live.canSend && (status?.role ?? "idle") === "idle"} class:compact={ui.compact} class:landscape={ui.landscape} data-pane={ui.pane}>
   <!-- ── Relay rail ── -->
   <aside class="rail" aria-label={t("relay.title")}>
     {#if live.canSend}
@@ -288,6 +309,9 @@
         {session.running ? t("relay.running") : session.result ? t("relay.rerun") : t("relay.run")}
       </button>
     {/if}
+    {#if ui.compact && ui.version}
+      <p class="version mono">Crossfeed {ui.version}</p>
+    {/if}
   </aside>
 
   <!-- ── Stage ── -->
@@ -327,6 +351,7 @@
         {/if}
       </div>
     {/if}
+    <div class="topo">
     <Topology
       devices={views}
       ghosts={ghostNames}
@@ -343,8 +368,12 @@
       {emptySteps}
       onselect={select}
     />
+    </div>
   </section>
 
+  <!-- Diagnostics and the selected device: separate grid areas on the
+       desktop, one "Devices" section on a phone. -->
+  <div class="devices">
   <!-- ── Diagnostics band: spans under stage and detail ── -->
   <div class="diag">
     <DiagnosticsBand
@@ -492,6 +521,7 @@
       <p class="help">{t("device.none")}</p>
     {/if}
   </aside>
+  </div>
 </div>
 
 <style>
@@ -633,16 +663,68 @@
     }
     .detail > header, .detail > h2, .detail > .tri, .detail > .dev-name { grid-column: 1 / -1; }
   }
-  /* Phone: one column — stage, diagnostics, receiver, relay */
-  @media (max-width: 760px) {
-    .session { display: flex; flex-direction: column; height: auto; min-height: 100%; overflow: visible; }
-    .stage { order: 1; height: 360px; flex: none; }
-    .diag { order: 2; }
-    .detail { order: 3; display: flex; }
-    .rail { order: 4; position: static; max-height: none; border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
-    .primary { position: sticky; bottom: var(--ef-space-3); }
-    /* Receive-only and not yet joined: joining is the only thing to do, so
-       the relay panel comes first. */
-    .join-first .rail { order: 0; border-top: 0; border-bottom: 1px solid var(--line); }
+  .devices { display: contents; }
+  .topo { display: contents; }
+  .version { display: none; }
+
+  /* ── Phone: one section at a time, chosen in the app's tab bar ── */
+  .session.compact { display: block; position: relative; height: 100%; overflow: hidden; }
+  .compact > .rail, .compact > .stage, .compact > .devices { display: none; }
+  .compact > .rail, .compact > .stage, .compact > .devices { position: absolute; inset: 0; }
+
+  /* Connect: the relay controls, one column, the join button in thumb reach */
+  .compact[data-pane="relay"] > .rail {
+    display: flex;
+    border: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--ef-space-6) var(--ef-space-4) 0;
+    gap: var(--ef-space-6);
   }
+  .compact.landscape[data-pane="relay"] > .rail { padding-inline: max(var(--ef-space-6), calc((100% - 560px) / 2)); }
+  .compact .version { display: block; margin: 0; padding-bottom: var(--ef-space-4); font-size: var(--ef-fs-micro); color: var(--text-muted); text-align: center; }
+  .compact .primary { position: sticky; bottom: var(--ef-space-3); }
+  /* The join / leave button comes last, under the master volume */
+  .compact > .rail > :global(.primary-bar) { order: 10; }
+  .compact > .rail > .version { order: 11; padding-top: var(--ef-space-2); }
+
+  /* Room: the controls in a row above the map, never over it */
+  .compact[data-pane="room"] > .stage { display: flex; flex-direction: column; }
+  .compact .room-bar, .compact .stage-status { position: static; max-width: none; }
+  .compact .room-bar { padding: var(--ef-space-3) var(--ef-space-4) 0; gap: var(--ef-space-2); }
+  .compact .stage-status { flex-direction: row; flex-wrap: wrap; align-items: center; padding: var(--ef-space-2) var(--ef-space-4) 0; }
+  .compact .room-toggle, .compact .room-reset, .compact .room-size { height: 44px; }
+  .compact .room-size .size-mode, .compact .room-size input { height: 32px; }
+  .compact .topo { display: flex; flex: 1; min-height: 0; position: relative; }
+  .compact .topo > :global(.stage) { min-height: 0; flex: 1; }
+  .compact.landscape .room-bar { padding-top: var(--ef-space-2); }
+  .compact.landscape .room-bar, .compact.landscape .stage-status { padding-inline: var(--ef-space-3); }
+
+  /* Devices: list then the selected device; side by side when held sideways */
+  .compact[data-pane="devices"] > .devices {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .compact .diag { max-height: none; flex: none; grid-area: auto; }
+  .compact .detail { grid-area: auto; display: flex; flex: none; border: 0; border-top: 1px solid var(--line); overflow: visible; padding-bottom: var(--ef-space-8); }
+  .compact.landscape[data-pane="devices"] > .devices {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+    overflow: hidden;
+  }
+  .compact.landscape .diag, .compact.landscape .detail { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+  .compact.landscape .detail { border-top: 0; border-left: 1px solid var(--line); padding-bottom: calc(var(--ef-space-6) + env(safe-area-inset-bottom)); }
+  .compact.landscape .diag { padding-bottom: env(safe-area-inset-bottom); }
+
+  /* Touch: 44 pt targets */
+  .compact .seg button { height: 44px; }
+  .compact .select { height: 44px; font-size: var(--ef-fs-field); }
+  .compact :global(.text) { height: 44px; }
+  .compact :global(.seg button) { height: 44px; }
+  .compact :global(.link) { min-height: 44px; }
+  .compact :global(.auto), .compact :global(.radio) { min-height: 44px; }
+  .compact :global(input[type="range"]) { height: 32px; }
+  .compact :global(.btn.big) { min-height: 52px; }
 </style>

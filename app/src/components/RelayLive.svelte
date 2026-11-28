@@ -328,18 +328,16 @@
 
   .primary-bar { margin-top: auto; }
   .primary { width: 100%; }
-  /* On narrow screens the button stays in reach, on an opaque bar so it
-     never sits over the text it scrolls past. */
-  @media (max-width: 760px) {
-    .primary-bar {
-      position: sticky;
-      bottom: 0;
-      z-index: 1;
-      margin-inline: calc(-1 * var(--ef-space-3));
-      padding: var(--ef-space-3);
-      padding-bottom: max(var(--ef-space-3), env(safe-area-inset-bottom));
-      background: var(--surface-panel);
-      border-top: 1px solid var(--line);
-    }
+  /* On a phone the button stays in reach, on an opaque bar so it never
+     sits over the text it scrolls past. */
+  :global(.compact) .primary-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    margin-inline: calc(-1 * var(--ef-space-4));
+    padding: var(--ef-space-3) var(--ef-space-4);
+    background: var(--surface-panel);
+    border-top: 1px solid var(--line);
   }
+  :global(.compact.landscape) .primary-bar { padding-bottom: max(var(--ef-space-3), env(safe-area-inset-bottom)); }
 </style>

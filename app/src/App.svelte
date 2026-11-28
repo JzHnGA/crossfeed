@@ -7,6 +7,7 @@
   import { session } from "./lib/session.svelte";
   import { live } from "./lib/live.svelte";
   import { startRiso } from "./lib/riso.svelte";
+  import { ui, watchLayout, type Pane } from "./lib/ui.svelte";
 
   type Screen = "session" | "calibration";
   type Theme = "system" | "dark" | "light";
@@ -28,10 +29,31 @@
 
   onMount(() => {
     setLocale(i18n.locale);
-    appInfo().then((i) => (info = i)).catch(() => {});
+    appInfo().then((i) => { info = i; ui.version = i ? `v${i.version}` : ""; }).catch(() => {});
+    const unwatch = watchLayout();
     // The RISO ground breathes with the room's audio level.
-    return startRiso();
+    const stopRiso = startRiso();
+    return () => { unwatch(); stopRiso?.(); };
   });
+
+  // Phone: one tab bar for the session's three sections (and Calibration
+  // where this device can send). Tabs only navigate.
+  type CompactTab = { id: Pane | "calibration"; key: "tab.room" | "tab.devices" | "tab.connect" | "nav.calibration" };
+  let compactTabs = $derived<CompactTab[]>([
+    { id: "room", key: "tab.room" },
+    { id: "devices", key: "tab.devices" },
+    { id: "relay", key: "tab.connect" },
+    ...(live.canSend ? [{ id: "calibration", key: "nav.calibration" } as CompactTab] : []),
+  ]);
+  let compactCurrent = $derived(screen === "calibration" ? "calibration" : ui.pane);
+  let compactTitle = $derived(t(compactTabs.find((x) => x.id === compactCurrent)?.key ?? "nav.session"));
+  function goCompact(id: CompactTab["id"]) {
+    if (id === "calibration") screen = "calibration";
+    else {
+      screen = "session";
+      ui.pane = id;
+    }
+  }
 
   const allTabs: { id: Screen; key: "nav.session" | "nav.calibration"; locked?: boolean }[] = [
     { id: "session", key: "nav.session" },
@@ -82,14 +104,16 @@
   }
 </script>
 
-<div class="app riso">
+<div class="app riso" class:compact={ui.compact} class:landscape={ui.landscape}>
   <header class="bar">
     <div class="brand">
       <span class="mark cut-br" aria-hidden="true">C</span>
       <span class="word drive-in">CROSSFEED</span>
     </div>
+    {#if ui.compact}<h1 class="title">{compactTitle}</h1>{/if}
     <span class="crumb where">{crumb(screen === "session" ? "nav.session" : "nav.calibration")}</span>
 
+    {#if !ui.compact}
     <nav aria-label="Main">
       {#each tabs as tab}
         <button
@@ -109,6 +133,7 @@
         </button>
       {/each}
     </nav>
+    {/if}
 
     <div class="tools">
       <button class="tool cut-br" onclick={() => setLocale(i18n.locale === "en" ? "zh" : "en")} aria-label="Language / 语言">
@@ -136,6 +161,41 @@
       </div>
     {/key}
   </main>
+
+  {#if ui.compact}
+    <nav class="tabbar" aria-label={t("tab.label")}>
+      {#if ui.landscape}<span class="mark cut-br rail-mark" aria-hidden="true">C</span>{/if}
+      {#each compactTabs as tab (tab.id)}
+        <button class="tb" class:active={compactCurrent === tab.id} aria-current={compactCurrent === tab.id ? "page" : undefined} onclick={() => goCompact(tab.id)}>
+          <svg class="ico" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+            {#if tab.id === "room"}
+              <rect x="3" y="4" width="18" height="16" fill="none" stroke="currentColor" stroke-width="1.8" />
+              <circle cx="8" cy="9" r="2" fill="currentColor" /><circle cx="16" cy="9" r="2" fill="currentColor" /><circle cx="12" cy="16" r="2.4" fill="currentColor" />
+            {:else if tab.id === "devices"}
+              <rect x="3" y="4" width="18" height="4" fill="currentColor" /><rect x="3" y="10" width="18" height="4" fill="currentColor" opacity="0.65" /><rect x="3" y="16" width="18" height="4" fill="currentColor" opacity="0.4" />
+            {:else if tab.id === "relay"}
+              <path d="M4 15a8 8 0 0 1 16 0" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M8 15a4 4 0 0 1 8 0" fill="none" stroke="currentColor" stroke-width="1.8" /><circle cx="12" cy="16" r="2" fill="currentColor" />
+            {:else}
+              <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8" /><circle cx="12" cy="12" r="3" fill="currentColor" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke="currentColor" stroke-width="1.8" />
+            {/if}
+          </svg>
+          <span class="tl">{t(tab.key)}</span>
+        </button>
+      {/each}
+      {#if ui.landscape}
+        <div class="rail-tools">
+          <button class="tool" onclick={() => setLocale(i18n.locale === "en" ? "zh" : "en")} aria-label="Language / 语言">{i18n.locale === "en" ? "EN" : "中"}</button>
+          <button class="tool" onclick={cycleTheme} aria-label={t(themeKey[theme])} title={t(themeKey[theme])}>
+            <svg width="16" height="16" viewBox="0 0 14 14" aria-hidden="true">
+              <circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.5" />
+              {#if theme === "system"}<path d="M7 1a6 6 0 0 1 0 12z" fill="currentColor" />{/if}
+              {#if theme === "dark"}<circle cx="7" cy="7" r="6" fill="currentColor" />{/if}
+            </svg>
+          </button>
+        </div>
+      {/if}
+    </nav>
+  {/if}
 
   <footer class="sys">
     {#if info}
@@ -255,6 +315,103 @@
     font-size: var(--ef-fs-micro);
   }
 
+  /* ── Phone (compact): title bar, one section at a time, tab bar ──
+     The bars reach the screen edges; their contents keep clear of the
+     notch, Dynamic Island and home indicator. */
+  .title {
+    margin: 0;
+    flex: 1;
+    min-width: 0;
+    font-size: var(--ef-fs-title);
+    font-weight: var(--ef-fw-bold);
+    color: #ffffff;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .compact { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .compact .bar {
+    height: auto;
+    min-height: 44px;
+    gap: var(--ef-space-3);
+    padding: env(safe-area-inset-top) max(var(--ef-space-4), env(safe-area-inset-right)) 0 max(var(--ef-space-4), env(safe-area-inset-left));
+    box-sizing: border-box;
+  }
+  .compact .bar > * { min-height: 44px; }
+  .compact .word, .compact .where { display: none; }
+  .compact .tool { height: 36px; min-width: 44px; justify-content: center; }
+  .compact main { overflow: hidden; }
+  .compact .sys { display: none; }
+  .tabbar {
+    grid-row: 4;
+    margin: 0;
+    height: auto;
+    display: flex;
+    justify-content: space-around;
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    background: var(--surface-void);
+    border-top: 1px solid #2e2e2e;
+  }
+  .tb {
+    flex: 1;
+    max-width: 120px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 50px;
+    padding: 4px 0 2px;
+    border: 0;
+    background: transparent;
+    color: #8f8f8f;
+    font-size: var(--ef-fs-micro);
+    font-weight: var(--ef-fw-medium);
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    position: relative;
+  }
+  .tb .ico { flex: none; }
+  .tb.active { color: #ffffff; }
+  /* Current tab: the accent block sits on the bar's top edge */
+  .tb.active::before {
+    content: "";
+    position: absolute;
+    top: -1px;
+    left: 30%;
+    right: 30%;
+    height: 3px;
+    background: var(--action);
+  }
+  .tb:active .ico { transform: scale(0.92); }
+
+  /* Landscape: no title bar; the sections become a rail on the leading
+     edge so the room map keeps the full height. */
+  .compact.landscape {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .compact.landscape .bar, .compact.landscape .tri { display: none; }
+  .compact.landscape main { grid-column: 2; grid-row: 1; padding-right: env(safe-area-inset-right); }
+  .compact.landscape .tabbar {
+    grid-column: 1;
+    grid-row: 1;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: stretch;
+    gap: 2px;
+    width: calc(76px + env(safe-area-inset-left));
+    padding: max(var(--ef-space-2), env(safe-area-inset-top)) 0 max(var(--ef-space-2), env(safe-area-inset-bottom)) env(safe-area-inset-left);
+    border-top: 0;
+    border-right: 1px solid #2e2e2e;
+  }
+  .compact.landscape .tb { flex: none; max-width: none; min-height: 56px; }
+  .compact.landscape .tb.active::before { top: 20%; bottom: 20%; left: 0; right: auto; width: 3px; height: auto; }
+  .rail-mark { align-self: center; margin: 4px 0 var(--ef-space-2); }
+  .rail-tools { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: var(--ef-space-2); }
+  .rail-tools .tool { width: 44px; height: 44px; justify-content: center; font-weight: var(--ef-fw-bold); color: #ededed; }
+
   @media (max-width: 900px) {
     .where { display: none; }
   }
@@ -264,6 +421,5 @@
     nav { margin-left: 0; overflow-x: auto; }
     .tab { padding: 0 var(--ef-space-2); }
     .tab.locked { display: none; }
-    main { overflow-y: auto; }
   }
 </style>

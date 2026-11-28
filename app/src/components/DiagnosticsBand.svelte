@@ -228,6 +228,11 @@
   .trace { min-width: 0; }
   .dim { color: var(--text-muted); }
 
+  /* Phone: the same columns in portrait and in the landscape split */
+  :global(.compact) .table { min-width: 0; }
+  :global(.compact) .row { grid-template-columns: 128px minmax(0, 1fr) 84px; gap: var(--ef-space-2); padding: 0 var(--ef-space-2); }
+  :global(.compact) .wide { display: none; }
+  :global(.compact) .legend { margin-left: 0; }
   @media (max-width: 760px) {
     .table { min-width: 0; }
     .row { grid-template-columns: 112px minmax(0, 1fr) 72px; gap: var(--ef-space-2); padding: 0 var(--ef-space-2); }
