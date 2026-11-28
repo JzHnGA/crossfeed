@@ -37,19 +37,26 @@ a manual offset.
 
 ## Build and install
 
+The app installs it for you: `Crossfeed.driver` is built by the app's
+`build.rs` and bundled in its resources. At launch, if
+`/Library/Audio/Plug-Ins/HAL/Crossfeed.driver` is missing or has an older
+`CFBundleVersion`, the app shows the macOS administrator prompt once,
+copies the driver there and restarts `coreaudiod` (see
+`app/src-tauri/src/driver.rs`). **Bump `CFBundleVersion` in `Info.plist`
+whenever the driver changes**, so installed copies get updated.
+
+By hand:
+
 ```sh
 cd hal
-make                # → Crossfeed.driver/
+make                # → Crossfeed.driver/ (universal, ad-hoc signed)
 ./install.sh        # copies to /Library/Audio/Plug-Ins/HAL/ (sudo) and restarts coreaudiod
 ./uninstall.sh
 ```
 
-Then `crossfeed send --source hal` (or the app's "Crossfeed device" source),
-and point any app's output at "Crossfeed".
+coreaudiod loads plug-ins only from `/Library/Audio/Plug-Ins/HAL`, and only
+bundles whose Info.plist names the factory (`CFPlugInFactories` /
+`CFPlugInTypes`).
 
-## Why this exists
-
-The Mac already captures system audio with a process tap (muted-while-tapped).
-The virtual device is an alternative that lets the user *explicitly* pick
-"Crossfeed" as the output — the same model Apple's Multi-Output device uses,
-and the thing the Windows VB-Cable step approximates. It is milestone 7.
+Then pick the "Crossfeed device" source in the app (or
+`crossfeed send --source hal`) and set the Mac's output to "Crossfeed".

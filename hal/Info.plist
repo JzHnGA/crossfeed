@@ -14,8 +14,25 @@
 	<string>Crossfeed</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.2.0</string>
+	<!-- The app reinstalls the driver when this is newer than the installed one. -->
 	<key>CFBundleVersion</key>
-	<string>0.1.0</string>
+	<string>2</string>
+	<!-- How coreaudiod finds the factory: without these two keys the bundle is never loaded. -->
+	<key>CFPlugInFactories</key>
+	<dict>
+		<key>13C7109D-BE32-4E7D-8081-169597E65E37</key>
+		<string>AudioServerPlugInMain</string>
+	</dict>
+	<key>CFPlugInTypes</key>
+	<dict>
+		<key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+		<array>
+			<string>13C7109D-BE32-4E7D-8081-169597E65E37</string>
+		</array>
+	</dict>
+	<!-- Lets the sandboxed driver host reach the app on 127.0.0.1. -->
 	<key>AudioServerPlugIn_Network</key>
 	<true/>
 </dict>
