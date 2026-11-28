@@ -301,6 +301,11 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                         live.sort_by_key(|p| std::cmp::Reverse(p.last_seen));
                         let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
                         live.retain(|p| seen.insert(p.name.as_str()));
+                        // Relay in a fixed order: sorted by freshness, the
+                        // list reshuffled on every report, and receivers
+                        // lay devices out by position, so cards jumped
+                        // around and blinked several times a second.
+                        live.sort_by(|a, b| a.name.cmp(&b.name));
                         live.iter()
                             .filter_map(|p| p.report.clone().map(|r| GroupDevice { name: p.name.clone(), report: r }))
                             .take(GROUP_MAX_DEVICES)
