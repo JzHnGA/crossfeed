@@ -4,7 +4,7 @@
   // offsets so everything is heard at once.
   import { onMount } from "svelte";
   import Readout from "../components/Readout.svelte";
-  import { live, startPolling, stopPolling, allDevices } from "../lib/live.svelte";
+  import { live, startPolling, stopPolling, allDevices, watermarkPref, setWatermark } from "../lib/live.svelte";
   import { liveApi } from "../lib/api";
   import { t, crumb } from "../lib/i18n.svelte";
   import { scramble } from "../lib/scramble";
@@ -152,6 +152,29 @@
               {/each}
             </ul>
           {/if}
+        {/if}
+      </div>
+
+      <div class="field">
+        <label class="auto" title={t("cal.watermarkHelp")}>
+          <input type="checkbox" checked={watermarkPref.on} onchange={(e) => setWatermark(e.currentTarget.checked)} /> {t("cal.watermark")}
+        </label>
+        <p class="hint">{t("cal.watermarkHelp")}</p>
+        {#if watermarkPref.on && live.status?.watermark?.devices.length}
+          <ul class="servo">
+            {#each live.status.watermark.devices as d}
+              <li>
+                <span class="mono">{d.name}</span>
+                {#if d.heard && d.residualMs !== null}
+                  <span class="num">{d.residualMs >= 0 ? "+" : ""}{d.residualMs.toFixed(1)} ms</span>
+                  <span class="muted">{t("cal.wmHeard")}</span>
+                {:else}
+                  <span class="warn">{t("cal.wmNotHeard")}</span>
+                {/if}
+                <span class="muted num">{d.trimMs >= 0 ? "+" : ""}{d.trimMs.toFixed(1)}</span>
+              </li>
+            {/each}
+          </ul>
         {/if}
       </div>
 

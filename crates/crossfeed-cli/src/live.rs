@@ -101,6 +101,31 @@ fn line(s: &ReceiverStats) -> String {
     )
 }
 
+/// One status line for the watermark: its level (or why it is silent),
+/// whether the mic hears each device, and the last correction it made.
+fn watermark_line(w: &crossfeed_net::WatermarkStatus) -> String {
+    let mut s = match w.level_dbfs {
+        Some(db) => format!("watermark {db:.0} dBFS"),
+        None => "watermark gated (quiet music)".to_string(),
+    };
+    if let Some(e) = &w.error {
+        s += &format!(" · {e}");
+    } else if w.listening {
+        s += " · mic listening";
+    }
+    for d in &w.devices {
+        s += &format!(" · {}", d.name);
+        match (d.heard, d.residual_ms) {
+            (true, Some(r)) => s += &format!(" heard {r:+.1} ms"),
+            _ => s += " not heard",
+        }
+        if let (Some(f), Some(ago)) = (d.last_fix_ms, d.last_fix_ago_s) {
+            s += &format!(" (corrected {f:+.2} ms {ago:.0} s ago)");
+        }
+    }
+    s
+}
+
 pub fn send(a: &Args) -> R {
     let source = a.str("source").unwrap_or_else(|| "system".into());
     let name = a.str("name").unwrap_or_else(device_name);
@@ -200,6 +225,9 @@ pub fn send(a: &Args) -> R {
             print!("  CAPTURE ERROR: {e}");
         }
         println!();
+        if handle.watermark_enabled() {
+            println!("        {}", watermark_line(&handle.watermark_status()));
+        }
         for p in peers {
             match p.report {
                 Some(r) => println!(

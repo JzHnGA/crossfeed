@@ -340,7 +340,8 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
 pub(super) fn servo_loop(shared: Arc<Shared>, socket: UdpSocket, local_name: String, has_local: bool) {
     while !shared.stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_secs(2));
-        if !shared.servo.enabled.load(Ordering::Relaxed) {
+        // The watermark tracker closes the same loop without clicks.
+        if !shared.servo.enabled.load(Ordering::Relaxed) || shared.watermark.load(Ordering::Relaxed) {
             continue;
         }
         let energy = {

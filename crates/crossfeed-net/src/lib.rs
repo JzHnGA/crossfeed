@@ -13,7 +13,7 @@ mod sock;
 
 pub use discovery::{browse, device_name, Advert, Peer, Role, SERVICE};
 pub use receiver::{start_receiver, ReceiverHandle, ReceiverOptions};
-pub use sender::{start_sender, PeerStatus, SenderHandle, SenderOptions};
+pub use sender::{start_sender, PeerStatus, SenderHandle, SenderOptions, WatermarkDeviceStatus, WatermarkStatus};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 

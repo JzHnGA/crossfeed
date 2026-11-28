@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,10 +33,13 @@ use crate::{sock, Error};
 mod calibration;
 mod delay;
 mod servo;
+mod wmtrack;
 
 pub use calibration::{CalibrationDevice, CalibrationOutcome};
 pub use servo::{servo_correction, ServoDeviceStatus, ServoShared, ServoStatus};
 use servo::servo_loop;
+pub use wmtrack::{WatermarkDeviceStatus, WatermarkStatus};
+use wmtrack::TrackShared;
 
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -144,6 +147,13 @@ struct Shared {
     /// Mark every device's stream with its own inaudible watermark
     /// (experimental, off by default; see `docs/inaudible-watermark.md`).
     watermark: AtomicBool,
+    /// Current watermark amplitude (f32 bits), for the status line.
+    wm_level: AtomicU32,
+    /// Latest (stream position, capture ns) pair, so the watermark tracker
+    /// knows which part of the code each device should be playing.
+    wm_anchor: Mutex<Option<(u64, i64)>>,
+    /// Watermark M3: microphone tracking and its corrections.
+    wm_track: TrackShared,
 }
 
 /// Seal and send the current layout to every subscribed receiver.
@@ -242,6 +252,9 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         servo: ServoShared::default(),
         layout: Mutex::new((0, String::new())),
         watermark: AtomicBool::new(false),
+        wm_level: AtomicU32::new(0),
+        wm_anchor: Mutex::new(None),
+        wm_track: TrackShared::default(),
     });
 
     let mut threads = Vec::new();
@@ -526,6 +539,10 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
                         }
                     }
                 }
+                if let Some(p) = packets.last() {
+                    *shared.wm_anchor.lock().unwrap() = Some((p.first_sample, p.pts_ns));
+                }
+                shared.wm_level.store(wm_gain.current().to_bits(), Ordering::Relaxed);
             }
         })?);
     }
@@ -540,6 +557,17 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         let has_local = opts.local_output.is_some();
         threads.push(std::thread::Builder::new().name("cf-servo".into()).spawn(move || {
             servo_loop(shared, socket, local_name, has_local);
+        })?);
+    }
+
+    // Watermark tracker (M3). Idles unless the watermark is on.
+    {
+        let shared = shared.clone();
+        let socket = socket.try_clone()?;
+        let local_name = opts.name.clone();
+        let has_local = opts.local_output.is_some();
+        threads.push(std::thread::Builder::new().name("cf-wm-track".into()).spawn(move || {
+            wmtrack::track_loop(shared, socket, local_name, has_local);
         })?);
     }
 
