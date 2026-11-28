@@ -39,7 +39,7 @@
     ],
     "macOS": {
       "minimumSystemVersion": "14.2",
-      "signingIdentity": null,
+      "signingIdentity": "-",
       "entitlements": null
     },
     "windows": {
