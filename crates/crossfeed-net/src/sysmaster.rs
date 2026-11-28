@@ -31,6 +31,13 @@ impl SysMaster {
     /// a change of output re-applies the volume on the new device.
     pub fn sync(&mut self, output: &str, lvl: &Level) {
         let want = lvl.volume();
+        // Volume 0 is silence on the stream (see `LevelWriter::process`);
+        // never drive the OS volume itself to 0. If the app is killed
+        // before it can restore it, the device would stay silent for
+        // everything, not just Crossfeed.
+        if want < 0.005 {
+            return;
+        }
         if self.paused || lvl.muted() || self.applied.as_ref().is_some_and(|(n, l)| n == output && *l == want) {
             return;
         }
