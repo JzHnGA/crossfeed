@@ -16,7 +16,7 @@ rtrb = "0.4"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_System_Power"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry"] }
 # OS volume of an output device (calibration raises it to 100 % and restores
 # it). Same version cpal already pulls in, so no extra build.
 windows = { version = "0.62", features = [
@@ -36,6 +36,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# Completion handler of the microphone permission request (mic_permission).
+block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSString", "NSValue", "NSUUID", "NSProcessInfo", "NSObject"] }
 objc2-core-audio = "0.3"
 objc2-core-audio-types = "0.3"

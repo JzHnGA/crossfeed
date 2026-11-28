@@ -44,6 +44,8 @@ pub fn list_inputs() -> Result<Vec<String>, Error> {
 /// Record `duration` from the input device whose name contains `name`
 /// (case-insensitive), or the default microphone for `None`.
 pub fn capture_from(name: Option<&str>, duration: Duration) -> Result<MicCapture, Error> {
+    // Without permission the OS records silence; fail with where to fix it.
+    crate::mic_permission::ensure()?;
     let host = cpal::default_host();
     let device = match name {
         None => host.default_input_device().ok_or("no microphone / input device found")?,
