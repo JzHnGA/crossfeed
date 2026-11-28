@@ -129,6 +129,13 @@ struct Shared {
     /// During calibration the source REPLACES the capture feed; the servo
     /// uses additive mode, mixing quiet clicks into the music.
     calibration_source: Mutex<Option<(CaptureRx, bool)>>,
+    /// Held for a whole manual calibration and for each servo round, so
+    /// the two never overlap: between two calibrated devices
+    /// `calibration_source` is briefly `None`, and a servo round starting in
+    /// that gap used to replace the calibration train and then clear it,
+    /// cutting the next device's clicks off (reported as "not heard"). The
+    /// watermark tracker also stands down while it is held.
+    measure_lock: Mutex<()>,
     /// This machine's own in-sync speakers: scheduler control. Volume and
     /// playback live on the handle; the servo thread needs this side too.
     local_net: Option<Arc<Mutex<NetSide>>>,
@@ -246,6 +253,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         channels,
         source: Mutex::new(Analyzer::new(rate)),
         calibration_source: Mutex::new(None),
+        measure_lock: Mutex::new(()),
         local_net,
         local_offset_ns: Arc::new(AtomicI64::new(opts.local_offset_ns)),
         local_transport: AtomicU8::new(local_transport),

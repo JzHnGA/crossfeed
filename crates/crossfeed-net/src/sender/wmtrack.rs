@@ -245,7 +245,8 @@ pub(super) fn track_loop(shared: Arc<Shared>, socket: UdpSocket, local_name: Str
     let set = |f: &dyn Fn(&mut TrackState)| f(&mut shared.wm_track.state.lock().unwrap());
     while !shared.stop.load(Ordering::Relaxed) {
         let on = shared.watermark.load(Ordering::Relaxed);
-        if !on || shared.calibration_source.lock().unwrap().is_some() || level(&shared) < 1e-4 {
+        let calibrating = || shared.measure_lock.try_lock().is_err() || shared.calibration_source.lock().unwrap().is_some();
+        if !on || calibrating() || level(&shared) < 1e-4 {
             set(&|s| s.listening = false);
             if !on {
                 set(&|s| *s = TrackState::default());
@@ -262,6 +263,11 @@ pub(super) fn track_loop(shared: Arc<Shared>, socket: UdpSocket, local_name: Str
                 continue;
             }
         };
+        // A calibration (or servo round) started while we listened: what we
+        // heard is its clicks and mutes, not the watermark. Drop it.
+        if calibrating() {
+            continue;
+        }
         let Some(anchor) = *shared.wm_anchor.lock().unwrap() else { continue };
         let devices = targets(&shared, &local_name, has_local);
         if devices.is_empty() {

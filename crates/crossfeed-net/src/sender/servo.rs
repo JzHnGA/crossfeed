@@ -184,7 +184,9 @@ fn servo_clicks(wireless: bool) -> usize {
 /// [`SERVO_INTERVAL`], wireless ones every [`SERVO_INTERVAL_WIRELESS`]; a
 /// device not yet due is carried over unmeasured.
 fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_local: bool) {
-    // Manual calibration wins: never stomp an in-progress measurement.
+    // Manual calibration wins: never stomp an in-progress measurement, and
+    // hold the lock for the round so a calibration waits for it to finish.
+    let Ok(_measuring) = shared.measure_lock.try_lock() else { return };
     if shared.calibration_source.lock().unwrap().is_some() {
         return;
     }

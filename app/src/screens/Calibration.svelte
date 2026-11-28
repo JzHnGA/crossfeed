@@ -5,18 +5,29 @@
   import { onMount } from "svelte";
   import Readout from "../components/Readout.svelte";
   import { live, startPolling, stopPolling, allDevices, watermarkPref, setWatermark } from "../lib/live.svelte";
-  import { liveApi } from "../lib/api";
+  import { liveApi, type CalibrationResult } from "../lib/api";
   import { t, crumb } from "../lib/i18n.svelte";
   import { scramble } from "../lib/scramble";
 
   let running = $state(false);
   let error = $state("");
-  let results = $state<{ name: string; measuredDelayMs: number; offsetMs: number; status: string; spreadMs: number }[]>([]);
+  let results = $state<CalibrationResult[]>([]);
   /** "cal" shows measured delay + applied offset; "verify" shows residuals. */
   let mode = $state<"cal" | "verify">("cal");
 
   let role = $derived(live.status?.role ?? "idle");
   let devices = $derived(allDevices(live.status));
+
+  /** Label for a device that was not heard, by the reason calibration gave. */
+  function missKey(status: string) {
+    return status === "micSilent" ? ("micSilent" as const) : status === "micLowRate" ? ("micLowRate" as const) : ("notHeard" as const);
+  }
+  /** What to do about the misses: a microphone problem outranks a quiet device. */
+  let missHelp = $derived.by(() => {
+    const misses = results.filter((r) => r.status !== "ok").map((r) => missKey(r.status));
+    const key = misses.includes("micSilent") ? "micSilent" : misses.includes("micLowRate") ? "micLowRate" : misses.length ? "notHeard" : null;
+    return key ? t(`cal.${key}Help`) : "";
+  });
 
   // Which microphone listens: "" = the system default. An external mic at
   // the listening position beats the laptop's own, which sits next to its
@@ -184,7 +195,7 @@
             <span class="idx num">{d.name === live.status?.local?.name ? "◼" : "●"}</span>
             <span class="name mono">{d.name}</span>
             {#if results.length}
-              {@const r = results.find((x) => x.name === d.name)}
+              {@const r = results.find((x) => x.id === d.id) ?? results.find((x) => x.name === d.name)}
               <span class="res">
                 {#if r?.status === "ok"}
                   {#if mode === "cal"}
@@ -197,6 +208,8 @@
                     <Readout value={(r.measuredDelayMs >= 0 ? "+" : "") + r.measuredDelayMs.toFixed(1)} unit="ms" size="sm" level={a < 1 ? "normal" : a < 3 ? "warn" : "critical"} />
                     <span class="muted num">±{r.spreadMs.toFixed(1)}</span>
                   {/if}
+                {:else if r}
+                  <span class="muted">{t(`cal.${missKey(r.status)}`)}</span>
                 {:else}
                   <span class="muted">{t("cal.notHeard")}</span>
                 {/if}
@@ -207,6 +220,10 @@
           </li>
         {/each}
       </ul>
+
+      {#if missHelp}
+        <p class="hint" role="status">{missHelp}</p>
+      {/if}
 
       {#if error}
         <p class="error" role="alert"><strong>{t("error.generic")}</strong>{error}</p>
