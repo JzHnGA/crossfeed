@@ -143,15 +143,17 @@ async function poll() {
     if (s.role === "sender" && Date.now() - lastDelayEdit > 1500) delaySync.apply(s.baseDelayMs || s.targetDelayMs);
     const all = allDevices(s);
     // Re-apply each device's remembered trim and level the first time it
-    // shows up, and set its OS volume to the master (a device that joins
-    // later follows the master like the rest).
+    // shows up. On the sender, also set its OS volume to the master (a
+    // device that joins later follows the master like the rest). A receiver
+    // does not push its own stored master on join: the sender's master
+    // reaches it at the same moment and the two would race.
     for (const d of all) {
       trackOffset(d);
       if (restored.has(d.id)) continue;
       restored.add(d.id);
       const v = effectiveVolume(d.name);
       if (Math.abs(v.volume - d.volume) > 0.005 || v.muted !== d.muted) apply(d.id, v.volume, v.muted);
-      applySys(d.id);
+      if (s.role === "sender") applySys(d.id);
     }
     if (![...all, ...(s.peers ?? [])].some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? s.local?.id ?? null;
     syncLayout(s);
