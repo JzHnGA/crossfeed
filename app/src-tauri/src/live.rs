@@ -198,6 +198,8 @@ pub struct LiveStatus {
     /// Sender: `video_delay_ms` is reported to macOS as the Crossfeed
     /// device's output latency, so players compensate on their own.
     pub video_delay_reported: bool,
+    /// Sender: the user's lip-sync trim, already included in `video_delay_ms`.
+    pub av_trim_ms: f64,
     pub sender_name: Option<String>,
     pub sender_addr: Option<String>,
     pub uptime_s: f64,
@@ -276,6 +278,22 @@ enum Cmd {
     Layout(String, Reply<Result<(), String>>),
     AddOutput(String, Reply<Result<(), String>>),
     RemoveOutput(String, Reply<Result<(), String>>),
+}
+
+/// Lip-sync trim (ns) the user adds on top of the measured delay before it
+/// is reported to the OS: some players keep the picture a little early or
+/// late even when they honour the device latency.
+static AV_TRIM_NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn set_av_trim_ms(ms: f64) {
+    let ms = ms.clamp(-500.0, 500.0);
+    AV_TRIM_NS.store((ms * 1e6) as i64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What a video player should hold its picture back by: the measured delay
+/// plus the user's trim, never negative.
+fn video_delay_ns(measured: i64) -> i64 {
+    (measured + AV_TRIM_NS.load(std::sync::atomic::Ordering::Relaxed)).max(0)
 }
 
 pub struct LiveService {
@@ -1036,7 +1054,7 @@ impl Actor {
         }
         if let Session::Sender { handle, capture, .. } = &self.session {
             capture.maintain();
-            capture.set_presentation_latency_ns(handle.local_presentation_delay_ns());
+            capture.set_presentation_latency_ns(video_delay_ns(handle.local_presentation_delay_ns()));
             if let Some(p) = capture.take_peak() {
                 self.peak = Some(self.peak.map_or(p, |q| q * 0.5 + p * 0.5).max(p));
             }
@@ -1091,7 +1109,8 @@ impl Actor {
                 s.delay_reason = handle.delay_reason();
                 s.base_delay_ms = handle.base_delay_ns() as f64 / 1e6;
                 s.target_delay_ms = handle.target_delay_ns() as f64 / 1e6;
-                s.video_delay_ms = handle.local_presentation_delay_ns() as f64 / 1e6;
+                s.video_delay_ms = video_delay_ns(handle.local_presentation_delay_ns()) as f64 / 1e6;
+                s.av_trim_ms = AV_TRIM_NS.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6;
                 s.video_delay_reported = capture.reports_presentation_latency();
                 s.retransmits = handle.retransmits();
                 s.capture_peak_db = self.peak.map(|p| 20.0 * (p.max(1e-6) as f64).log10());

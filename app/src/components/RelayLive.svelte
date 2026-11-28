@@ -3,7 +3,7 @@
   // and run the session. The one action available at any moment is the
   // yellow button.
   import Readout from "./Readout.svelte";
-  import { live, scan, startSend, join, stop, setDelay, setAutoDelay, delaySync, setAutoConnect, forgetSender, loadOutputs, addOutput, removeOutput, setPlayHere } from "../lib/live.svelte";
+  import { live, scan, startSend, setAvTrim, join, stop, setDelay, setAutoDelay, delaySync, setAutoConnect, forgetSender, loadOutputs, addOutput, removeOutput, setPlayHere } from "../lib/live.svelte";
   import { session } from "../lib/session.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
   import { scramble } from "../lib/scramble";
@@ -82,6 +82,14 @@
   <div class="field">
     <span class="label">{t("video.label")}</span>
     <Readout value={String(Math.round(live.status.videoDelayMs))} unit="ms" size="md" />
+    <span class="trim">
+      <span class="label">{t("video.trim")}</span>
+      <button class="link" onclick={() => setAvTrim((live.status?.avTrimMs ?? 0) - 10)} aria-label={t("video.earlier")}>−10</button>
+      <span class="num">{(live.status.avTrimMs > 0 ? "+" : "") + Math.round(live.status.avTrimMs)} ms</span>
+      <button class="link" onclick={() => setAvTrim((live.status?.avTrimMs ?? 0) + 10)} aria-label={t("video.later")}>+10</button>
+      {#if live.status.avTrimMs !== 0}<button class="link" onclick={() => setAvTrim(0)}>{t("video.reset")}</button>{/if}
+    </span>
+    <p class="help">{t("video.trimHelp")}</p>
     <p class="help">{live.status.videoDelayReported ? t("video.reported") : t("video.manual").replace("{ms}", String(Math.round(live.status.videoDelayMs)))}</p>
   </div>
   <!-- This computer's further outputs (e.g. a Bluetooth speaker), in sync
@@ -253,6 +261,7 @@
   .help, .note { margin: 0; font-size: var(--ef-fs-caption); color: var(--text-muted); line-height: 1.5; }
   .field { display: flex; flex-direction: column; gap: var(--ef-space-2); border: 0; margin: 0; padding: 0; min-width: 0; }
   .field input[type="range"] { width: 100%; accent-color: var(--text-strong); }
+  .trim { display: flex; align-items: baseline; gap: var(--ef-space-2); flex-wrap: wrap; }
   .ends { display: flex; justify-content: space-between; font-size: var(--ef-fs-micro); letter-spacing: var(--ef-tracking-label); text-transform: uppercase; color: var(--text-muted); }
   .auto { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--text); }
   .auto input { accent-color: var(--text-strong); margin: 0; }

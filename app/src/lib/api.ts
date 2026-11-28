@@ -155,6 +155,8 @@ export interface LiveStatus {
   videoDelayMs: number;
   /** Sender: videoDelayMs is reported to macOS as the device's latency. */
   videoDelayReported: boolean;
+  /** Sender: the user's lip-sync trim (ms), included in videoDelayMs. */
+  avTrimMs: number;
   senderName: string | null;
   senderAddr: string | null;
   uptimeS: number;
@@ -217,6 +219,8 @@ export const liveApi = {
   setSysVolume: async (id: string, level: number) => (need(), invoke<void>("live_set_sys_volume", { id, level })),
   setChannel: async (id: string, channel: number) => (need(), invoke<void>("live_set_channel", { id, channel })),
   /** Room surround: `[ll, lr, rl, rr]` output matrix for one device. */
+  /** Lip-sync trim added to the delay reported to video players. */
+  setAvTrim: async (ms: number) => (need(), invoke<void>("live_set_av_trim", { ms })),
   setMix: async (id: string, mix: [number, number, number, number]) => (need(), invoke<void>("live_set_mix", { id, mix })),
   /** `mic`: input device to listen with; null = the default microphone. */
   /** `status`: "ok", "micSilent", "micLowRate" or "notHeard". */
