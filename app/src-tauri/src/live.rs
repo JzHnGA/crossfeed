@@ -907,7 +907,7 @@ impl Actor {
                 local_gain: if r.mute { 0.0 } else { 1.0 },
                 local_volume: r.local_volume,
                 advertise: true,
-                code: r.code,
+                code: r.code.clone(),
             },
             rx,
         )?;
