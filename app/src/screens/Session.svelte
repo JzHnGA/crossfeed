@@ -291,7 +291,7 @@
   </aside>
 
   <!-- ── Stage ── -->
-  <section class="stage" aria-label={t("nav.session")}>
+  <section class="stage" class:spatial={room.spatial} aria-label={t("nav.session")} style:--roster-top={group && wm ? "86px" : group || wm ? "54px" : "12px"}>
     <div class="room-bar">
       <button class="room-toggle cut-br" class:on={room.spatial} aria-pressed={room.spatial} onclick={() => setSpatial(!room.spatial)} title={t("room.help")}>
         <span class="dot" aria-hidden="true"></span>{t("room.toggle")}
@@ -565,6 +565,7 @@
   .room-toggle.on .dot { background: var(--action); box-shadow: none; }
   .stage-status { position: absolute; top: var(--ef-space-3); right: var(--ef-space-3); z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 45%; pointer-events: none; }
   .stage-status > p { pointer-events: auto; }
+  .stage.spatial .stage-status { max-width: 276px; }
   .wm-status { margin: 0; display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; max-width: 100%; background: var(--control-dark); color: var(--text-muted); font-size: var(--ef-fs-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .wm-status .wave { width: 12px; height: 8px; flex: none; background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 4px); opacity: 0.8; }
   .wm-status.heard, .wm-status.listening { color: var(--text-strong); }

@@ -5,6 +5,14 @@
   // is; the listener marker shows where you sit. In room mode each device
   // plays its share of a four-way surround mix, by angle and distance from
   // the listener (see room.svelte.ts).
+  //
+  // Two layouts. Normal: the tree, each receiver a wide card with its name,
+  // state and sync readout beside the node. Room surround: the stage is a
+  // floor plan, so positions are physical and cards would pile up; the map
+  // then shows only compact nodes (number, channel, short name) and the
+  // details move to a roster beside the map, one row per device. The tree
+  // switches to the same pins + roster once its cards need a second column,
+  // instead of shrinking and interleaving cards until they collide.
   import type { DeviceView } from "../lib/view";
   import { level, formatUs, SYNC_TOLERANCE_US, type Level } from "../lib/levels";
   import { t } from "../lib/i18n.svelte";
@@ -44,6 +52,7 @@
     ...ghosts.map((n) => ({ name: n, key: `ghost:${n}`, ghost: true as const })),
   ]);
 
+  let spatial = $derived(room.spatial);
   let w = $state(800);
   let h = $state(480);
 
@@ -61,9 +70,22 @@
     return p ? { x: p.x * w, y: p.y * h } : { x: fx, y: fy };
   }
   const LISTENER = "\u0000listener";
-  let sender = $derived(at(SENDER_KEY, dsx, h / 2));
+  /** Map area kept clear for the room toolbar that overlays the stage's top. */
+  const MAP_TOP = 52;
+  /**
+   * Room-mode default spots for devices without a saved position: evenly
+   * round the listener on an ellipse, the sender first (front centre), so a
+   * fresh or reset layout already reads as a surround ring.
+   */
+  function ringSpot(i: number, n: number) {
+    const a = Math.PI + (2 * Math.PI * i) / Math.max(1, n);
+    return { x: w * 0.5 + Math.sin(a) * w * 0.34, y: MAP_TOP + (h - MAP_TOP) * 0.5 + Math.cos(a) * (h - MAP_TOP) * 0.34 };
+  }
+  let ringN = $derived(cards.length + (showSender ? 1 : 0));
+  let senderTree = $derived(at(SENDER_KEY, dsx, h / 2));
+  let sender = $derived(spatial ? at(SENDER_KEY, ringSpot(0, ringN).x, ringSpot(0, ringN).y) : senderTree);
   let listener = $derived(
-    drag?.name === LISTENER ? { x: drag.x, y: drag.y } : room.listener ? { x: room.listener.x * w, y: room.listener.y * h } : { x: w * 0.36, y: h * 0.84 },
+    drag?.name === LISTENER ? { x: drag.x, y: drag.y } : room.listener ? { x: room.listener.x * w, y: room.listener.y * h } : { x: w * 0.5, y: MAP_TOP + (h - MAP_TOP) * 0.5 },
   );
   // ── Automatic layout: cards never overlap ──
   // A receiver card is the node plus its labels to the right. Default
@@ -80,14 +102,22 @@
     for (;;) {
       const perCol = Math.max(1, Math.floor(usableH / ((cardH + GAP) * scale)));
       const cols = Math.ceil(n / perCol);
-      const room = w - Math.max(sender.x + 70, 0) - 10;
+      const room = w - Math.max(senderTree.x + 70, 0) - 10;
       if (cols * CARD_W * scale <= room || scale <= 0.6) return { scale, perCol, cols };
       scale = Math.round((scale - 0.05) * 100) / 100;
     }
   });
+  /** Pins + roster: always in the room, and for the tree once it needs two columns. */
+  let compact = $derived(spatial || fit.cols > 1);
   let scale = $derived(fit.scale);
   let defaults = $derived.by(() => {
     const n = cards.length;
+    if (spatial) return cards.map((_, i) => ringSpot(i + (showSender ? 1 : 0), ringN));
+    if (compact) {
+      // Tree of pins: columns right of the sender on one shared row grid.
+      const { x0, colW, pitch, top, perCol } = grid;
+      return cards.map((_, i) => ({ x: x0 + Math.floor(i / perCol) * colW + colW / 2, y: top + (i % perCol) * pitch + PIN_R + GAP / 2 }));
+    }
     const { perCol, cols } = fit;
     const colW = CARD_W * scale;
     const x0 = Math.max(Math.min(rxDefault, w - cols * colW - 10), Math.min(sender.x + 80, w - colW - 10));
@@ -101,14 +131,54 @@
       return { x: x0 + col * colW, y: (h * (row + 1)) / (inCol + 1) + half };
     });
   });
+  // Compact (room) node footprint: the node with its short name under it.
+  const PIN_W = 116, PIN_H = 66, PIN_R = 18;
+  /** Too many pins for their names: show numbers only (the roster names them). */
+  let crowded = $derived.by(() => {
+    if (!compact) return false;
+    if (spatial) return (ringN + 1) * (PIN_W + GAP) * (PIN_H + GAP) > 0.4 * w * Math.max(1, h - MAP_TOP);
+    // Tree: named pins must fit in the columns right of the sender.
+    const perCol = Math.max(1, Math.floor((h - MAP_TOP - 12) / (PIN_H + GAP)));
+    return Math.ceil(cards.length / perCol) * (PIN_W + 24) > w - senderTree.x - 90;
+  });
+  let pinW = $derived(crowded ? 44 : PIN_W);
+  let pinH = $derived(crowded ? 44 : PIN_H);
+  /** Tree-of-pins grid (see `defaults` and `linkPath`). */
+  let grid = $derived.by(() => {
+    const pitch = pinH + GAP;
+    const perCol = Math.max(1, Math.floor((h - MAP_TOP - 12) / pitch));
+    const cols = Math.ceil(cards.length / perCol);
+    const colW = pinW + 24;
+    const x0 = Math.max(senderTree.x + 90, Math.min(senderTree.x + 150, w - cols * colW));
+    const used = Math.min(cards.length, perCol) * pitch;
+    return { x0, colW, pitch, perCol, top: Math.max(MAP_TOP, (h - used) / 2) };
+  });
   let nodes = $derived.by(() => {
-    const cw = CARD_W * scale, ch = cardH * scale;
-    const r = NODE * scale;
-    const maxX = Math.max(30, w - cw + r - 6);
+    const cw = compact ? pinW : CARD_W * scale, ch = compact ? pinH : cardH * scale;
+    const r = compact ? PIN_R : NODE * scale;
+    // Clamp box: cards hang right of their node; pins are centred on it.
+    const minX = compact ? cw / 2 + 4 : 30;
+    const maxX = compact ? Math.max(minX, w - cw / 2 - 4) : Math.max(30, w - cw + r - 6);
+    const minY = compact ? MAP_TOP + r : ch / 2 + 4;
+    const maxY = compact ? h - (ch - r) - 4 : h - ch / 2 - 4;
+    // Pins hang below their point; centre the box on the pin's middle.
+    const dy = compact ? ch / 2 - r : 0;
+    const clamp = (p: { x: number; y: number }) => {
+      p.x = Math.min(Math.max(p.x, minX), maxX);
+      p.y = Math.min(Math.max(p.y, minY), maxY);
+    };
     const pts = cards.map((c, i) => {
       const p = at(c.name, defaults[i].x, defaults[i].y);
-      return { x: Math.min(Math.max(p.x, 30), maxX), y: Math.min(Math.max(p.y, ch / 2 + 4), h - ch / 2 - 4), fixed: drag?.name === c.name };
+      const q = { x: p.x, y: p.y, fixed: drag?.name === c.name, obstacle: false };
+      clamp(q);
+      return q;
     });
+    // In the room, the sender and the listener are obstacles pins keep clear of.
+    if (compact) {
+      if (showSender && spatial) pts.push({ x: sender.x, y: sender.y, fixed: true, obstacle: true });
+      if (spatial) pts.push({ x: listener.x, y: listener.y, fixed: true, obstacle: true });
+    }
+    const box = (p: { y: number; obstacle: boolean }) => (p.obstacle ? p.y : p.y + dy);
     // Separate overlapping cards: push each overlapping pair apart along the
     // axis that needs the smaller move (vertical preferred). The card being
     // dragged stays under the pointer.
@@ -117,24 +187,22 @@
       for (let a = 0; a < pts.length; a++) {
         for (let b = a + 1; b < pts.length; b++) {
           const A = pts[a], B = pts[b];
+          if (A.fixed && B.fixed) continue;
           const ox = cw + GAP * scale - Math.abs(A.x - B.x);
-          const oy = ch + GAP * scale - Math.abs(A.y - B.y);
+          const oy = ch + GAP * scale - Math.abs(box(A) - box(B));
           if (ox <= 0 || oy <= 0) continue;
           moved = true;
           const vertical = oy <= ox * 1.5;
           const amt = (vertical ? oy : ox) / (A.fixed || B.fixed ? 1 : 2);
-          const sgn = vertical ? (A.y <= B.y ? -1 : 1) : (A.x <= B.x ? -1 : 1);
+          const sgn = vertical ? (box(A) <= box(B) ? -1 : 1) : (A.x <= B.x ? -1 : 1);
           if (!A.fixed) vertical ? (A.y += sgn * amt) : (A.x += sgn * amt);
           if (!B.fixed) vertical ? (B.y -= sgn * amt) : (B.x -= sgn * amt);
         }
       }
-      for (const p of pts) {
-        p.x = Math.min(Math.max(p.x, 30), maxX);
-        p.y = Math.min(Math.max(p.y, ch / 2 + 4), h - ch / 2 - 4);
-      }
+      for (const p of pts) if (!p.obstacle) clamp(p);
       if (!moved) break;
     }
-    return pts.map(({ x, y }) => ({ x, y }));
+    return pts.slice(0, cards.length).map(({ x, y }) => ({ x, y }));
   });
 
   let fromPos = $derived.by(() => {
@@ -162,7 +230,19 @@
    */
   function linkPath(x: number, y: number) {
     const { x: sx, y: sy } = sender;
-    const r = NODE * scale;
+    const r = compact ? PIN_R + 2 : NODE * scale;
+    if (compact && x > sx + 70) {
+      // Pins: a bus in the gutter left of the first column; further columns
+      // branch off it just above their row (between pins, under the names
+      // of the row above) and drop in through their own gutter.
+      const { x0, colW } = grid;
+      const bus = x0 + 6;
+      const k = Math.max(0, Math.round((x - x0 - colW / 2) / colW));
+      if (k === 0) return `M${sx + 32} ${sy} H${bus} V${y} H${x - r}`;
+      const yb = y - PIN_R - 8;
+      const gut = x0 + k * colW + 6;
+      return `M${sx + 32} ${sy} H${bus} V${yb} H${gut} V${y} H${x - r}`;
+    }
     if (Math.abs(x - sx) < 70) {
       const s = y > sy ? 1 : -1;
       const my = (sy + y) / 2;
@@ -200,8 +280,6 @@
   let stageEl: HTMLDivElement | undefined = $state();
   /** Receivers keep room for their labels on the right. */
   const RX_RIGHT = 270;
-  /** FL/FR sit below the room toolbar that overlays the top-left of the stage. */
-  const SIDE_TOP = 66;
   let rightLimit = 30;
   const clampX = (x: number) => Math.min(w - rightLimit, Math.max(30, x));
   const clampY = (y: number) => Math.min(h - 30, Math.max(30, y));
@@ -234,18 +312,20 @@
   }
 </script>
 
-<div class="stage" bind:this={stageEl} bind:clientWidth={w} bind:clientHeight={h} onpointermove={move} onpointerup={up} onpointercancel={up} role="presentation">
+<div class="stage" class:compact class:crowded>
+<div class="map" bind:this={stageEl} bind:clientWidth={w} bind:clientHeight={h} onpointermove={move} onpointerup={up} onpointercancel={up} role="presentation">
   <svg class="wires" width={w} height={h} aria-hidden="true">
-    {#if room.spatial}
-      <line x1={listener.x} x2={listener.x} y1="0" y2={h} class="divide" />
-      <line x1="0" x2={w} y1={listener.y} y2={listener.y} class="divide" />
-      <text x={listener.x - 14} y={SIDE_TOP} text-anchor="end" class="side">FL</text>
-      <text x={listener.x + 14} y={SIDE_TOP} class="side">FR</text>
-      <text x={listener.x - 14} y={h - 12} text-anchor="end" class="side">RL</text>
-      <text x={listener.x + 14} y={h - 12} class="side">RR</text>
-      <text x={w - 10} y={listener.y - 8} text-anchor="end" class="side">{room.size.w} × {room.size.d} m</text>
+    {#if spatial}
+      <!-- Floor plan: the room's outline, the listener's axes, the four zones in the corners. -->
+      <rect x="8" y={MAP_TOP - 10} width={Math.max(0, w - 16)} height={Math.max(0, h - MAP_TOP + 2)} class="floor" />
+      <line x1={listener.x} x2={listener.x} y1={MAP_TOP - 10} y2={h - 8} class="divide" />
+      <line x1="8" x2={w - 8} y1={listener.y} y2={listener.y} class="divide" />
+      <text x="20" y={MAP_TOP + 10} class="side">FL</text>
+      <text x={w - 20} y={MAP_TOP + 10} text-anchor="end" class="side">FR</text>
+      <text x="20" y={h - 20} class="side">RL</text>
+      <text x={w - 20} y={h - 20} text-anchor="end" class="side">RR</text>
     {/if}
-    {#each cards as c, i (c.key)}
+    {#each spatial ? [] : cards as c, i (c.key)}
       {@const p = nodes[i]}
       <path d={linkPath(p.x, p.y)} class="link base" />
       {#if !c.ghost}
@@ -256,7 +336,8 @@
     {/each}
   </svg>
 
-  <!-- Listener: where you sit -->
+  <!-- Listener: where you sit (room mode only) -->
+  {#if spatial}
   <div
     class="listener"
     class:dragging={drag?.name === LISTENER}
@@ -275,6 +356,7 @@
     </svg>
     <span class="micro">{t("room.you")}</span>
   </div>
+  {/if}
 
   <!-- Sender -->
   {#if showSender}
@@ -282,6 +364,7 @@
     <svelte:element
       this={senderKey ? "button" : "div"}
       class="sender"
+      class:pin={spatial}
       class:pick={!!senderKey}
       class:sel={!!senderKey && selected === senderKey}
       class:dragging={drag?.name === SENDER_KEY}
@@ -294,6 +377,9 @@
       role={senderKey ? undefined : "group"}
     >
       <span class="sender-node" aria-hidden="true">{#if sc}<span class="ch">{sc}</span>{/if}</span>
+      {#if spatial}
+        <span class="pin-name" title={senderName}>{senderName}</span>
+      {:else}
       <span class="sender-label">
         <span class="micro">{t("stage.sender")}{remoteSender ? "" : " · " + t("live.thisDevice")}</span>
         <span class="sender-name">{senderName}</span>
@@ -301,6 +387,7 @@
           <span class="sender-bars"><SpectrumBars id="source" width={96} height={18} label={t("live.sourceSpectrum")} /></span>
         {/if}
       </span>
+      {/if}
     </svelte:element>
   {/if}
 
@@ -316,6 +403,32 @@
     </div>
   {/if}
 
+  {#if compact}
+    <!-- Room: compact pins. Selection and details live in the roster. -->
+    <div class="receivers">
+      {#each cards as c, i (c.key)}
+        {@const d = c.ghost ? null : devices[i]}
+        {@const lv = d ? devLevel(d) : "normal"}
+        {@const p = nodes[i]}
+        {@const ch = d ? chip(d.name) : null}
+        <button
+          class="pin {stale || !d ? 'quiet' : lv}"
+          class:sel={!!d && selected === d.key}
+          class:distant={!d}
+          class:dragging={drag?.name === c.name}
+          style:left="{p.x}px"
+          style:top="{p.y}px"
+          tabindex="-1"
+          aria-label={c.name}
+          title={d?.output ? `${c.name} · ${d.output}` : c.name}
+          onpointerdown={(e) => down(e, c.name, p, d ? () => onselect(d.key) : undefined, pinW / 2)}
+        >
+          <span class="node num">{String(i + 1).padStart(2, "0")}{#if ch}<span class="ch">{ch}</span>{/if}{#if d && !stale && lv !== "normal"}<span class="alert" aria-hidden="true">!</span>{/if}</span>
+          <span class="pin-name">{c.name}</span>
+        </button>
+      {/each}
+    </div>
+  {:else}
   <div class="receivers" role="radiogroup" aria-label={t("device.title")}>
     {#each devices as d, i (d.key)}
       {@const lv = devLevel(d)}
@@ -377,10 +490,65 @@
       </div>
     {/each}
   </div>
+  {/if}
 
-  {#if selIndex >= 0}
+  {#if selIndex >= 0 && !compact}
     <span class="ghost num" aria-hidden="true">{String(selIndex + 1).padStart(2, "0")}</span>
   {/if}
+</div>
+
+{#if compact && (cards.length || showSender)}
+  <!-- Roster: what the map leaves out. One row per device, same numbers as the pins. -->
+  <div class="roster" role="radiogroup" aria-label={t("device.title")}>
+    {#if showSender}
+      {@const sc = chip(senderName)}
+      <svelte:element
+        this={senderKey ? "button" : "div"}
+        class="row sender-row"
+        class:sel={!!senderKey && selected === senderKey}
+        role={senderKey ? "radio" : "group"}
+        aria-checked={senderKey ? selected === senderKey : undefined}
+        tabindex={senderKey ? -1 : undefined}
+        onclick={() => senderKey && onselect(senderKey)}
+      >
+        <span class="badge sq" aria-hidden="true"></span>
+        <span class="row-name mono" title={senderName}>{senderName}</span>
+        <span class="row-sub">{t("stage.sender")}{remoteSender ? "" : " · " + t("live.thisDevice")}</span>
+        {#if sc}<span class="row-ch">{sc}</span>{/if}
+      </svelte:element>
+    {/if}
+    {#each devices as d, i (d.key)}
+      {@const lv = devLevel(d)}
+      {@const err = formatUs(d.errorUs, true)}
+      {@const c = chip(d.name)}
+      <button
+        class="row {stale ? 'quiet' : lv}"
+        class:sel={selected === d.key}
+        role="radio"
+        aria-checked={selected === d.key}
+        tabindex={selected === d.key || (selIndex < 0 && i === 0) ? 0 : -1}
+        onclick={() => onselect(d.key)}
+        onkeydown={(e) => onKey(e, i)}
+      >
+        <span class="badge num" aria-hidden="true">{String(i + 1).padStart(2, "0")}</span>
+        <span class="row-name mono" title={d.name}>{d.name}</span>
+        <span class="row-err"><Readout value={err.value} unit={err.unit} level={stale ? "normal" : lv} size="sm" /></span>
+        <span class="row-sub">
+          <span class="row-state">{stateText(d)}</span>
+          {#if d.output}<span class="row-out" title={d.output}>{d.output}</span>{/if}
+        </span>
+        {#if c}<span class="row-ch">{c}</span>{/if}
+      </button>
+    {/each}
+    {#each ghosts as g, gi (g)}
+      <div class="row distant" role="note">
+        <span class="badge num" aria-hidden="true">{String(devices.length + gi + 1).padStart(2, "0")}</span>
+        <span class="row-name mono" title={g}>{g}</span>
+        <span class="row-sub">{t("stage.viewOnly")}</span>
+      </div>
+    {/each}
+  </div>
+{/if}
 </div>
 
 <style>
@@ -390,6 +558,152 @@
     height: 100%;
     min-height: 320px;
     overflow: hidden;
+    container-type: inline-size;
+  }
+  .map { position: relative; width: 100%; height: 100%; overflow: hidden; }
+  /* Room surround: floor plan on the left, roster on the right. */
+  .stage.compact { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+  .stage.compact .map { min-width: 0; }
+  .floor { fill: none; stroke: var(--line-strong); stroke-width: 1; }
+
+  /* Compact pins (room mode): node + one-line name, centred on the spot. */
+  .pin {
+    position: absolute;
+    transform: translate(-50%, -18px);
+    width: 116px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    pointer-events: auto;
+    cursor: grab;
+    touch-action: none;
+  }
+  .pin .node { width: 36px; height: 36px; font-size: var(--ef-fs-caption); }
+  .pin.normal .node { box-shadow: 0 0 0 2px var(--locked); }
+  .pin.warn .node { box-shadow: 0 0 0 2px var(--warn); }
+  .pin.critical .node { box-shadow: 0 0 0 2.5px var(--critical); }
+  .pin.sel .node { background: var(--text-strong); color: var(--surface-base); box-shadow: 0 0 0 2px var(--surface-base), 0 0 0 5px var(--selected); }
+  .pin.distant .node { color: var(--text-muted); }
+  .pin:hover .pin-name { color: var(--text-strong); }
+  .pin.dragging { cursor: grabbing; z-index: 5; }
+  .pin-name {
+    max-width: 100%;
+    padding: 1px 6px;
+    background: var(--surface-base);
+    color: var(--text);
+    font-size: var(--ef-fs-caption);
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .crowded .pin, .crowded .sender.pin { width: 44px; }
+  .crowded .pin-name { display: none; }
+  .pin.sel .pin-name { color: var(--text-strong); font-weight: var(--ef-fw-bold); }
+  /* Out of sync: a shape as well as a colour. */
+  .alert {
+    position: absolute;
+    left: -6px;
+    bottom: -4px;
+    width: 16px;
+    height: 16px;
+    display: grid;
+    place-items: center;
+    background: var(--critical);
+    color: var(--surface-base);
+    font-size: 11px;
+    font-weight: var(--ef-fw-bold);
+    line-height: 1;
+  }
+  .pin.warn .alert { background: var(--warn); color: var(--text-strong); }
+  .sender.pin { gap: 6px; }
+  .sender.pin .sender-node { width: 36px; height: 36px; box-shadow: inset 0 0 0 4px var(--surface-base), inset 0 0 0 6px var(--action); }
+  .sender.pin.sel .sender-node { box-shadow: inset 0 0 0 4px var(--surface-base), inset 0 0 0 6px var(--action), 0 0 0 2px var(--surface-base), 0 0 0 5px var(--selected); }
+  .sender.pin { transform: translate(-50%, -18px); width: 116px; }
+
+  /* Roster */
+  .roster {
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--roster-top, 12px) var(--ef-space-3) var(--ef-space-3);
+    border-left: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    grid-template-areas: "badge name err" "badge sub ch";
+    align-items: center;
+    column-gap: var(--ef-space-2);
+    row-gap: 2px;
+    min-height: 44px;
+    padding: 4px 8px 4px 6px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  div.row { cursor: default; }
+  .row:hover { background: var(--texture); }
+  .row.sel { background: var(--control-dark); box-shadow: inset var(--ef-accent-bar) 0 0 var(--selected); }
+  .row:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }
+  .badge {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--surface-raised);
+    color: var(--text-strong);
+    font-size: 11px;
+    font-weight: var(--ef-fw-bold);
+    box-shadow: 0 0 0 2px var(--line-strong);
+  }
+  .badge.sq { border-radius: 0; background: var(--action); box-shadow: inset 0 0 0 3px var(--surface-base), inset 0 0 0 5px var(--action); }
+  .row.normal .badge { box-shadow: 0 0 0 2px var(--locked); }
+  .row.warn .badge { box-shadow: 0 0 0 2px var(--warn); }
+  .row.critical .badge { box-shadow: 0 0 0 2px var(--critical); }
+  .row.sel .badge.num { background: var(--text-strong); color: var(--surface-base); }
+  .badge { grid-area: badge; }
+  .row-name { grid-area: name; }
+  .row-err { grid-area: err; }
+  .row-sub { grid-area: sub; }
+  .row-ch { grid-area: ch; justify-self: end; }
+  .row-name { color: var(--text-strong); font-size: var(--ef-fs-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-sub { display: flex; gap: 6px; align-items: baseline; min-width: 0; color: var(--text-muted); font-size: var(--ef-fs-micro); white-space: nowrap; }
+  .row-out { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .row-state { flex: none; }
+  .row.critical .row-state { color: var(--critical-text); }
+  .row-ch {
+    min-width: 22px;
+    padding: 1px 4px;
+    background: var(--control);
+    color: var(--on-control);
+    font-size: 10px;
+    font-weight: var(--ef-fw-bold);
+    letter-spacing: 0.04em;
+    text-align: center;
+  }
+  .row-err { justify-self: end; white-space: nowrap; }
+  .row-out::before { content: "· "; }
+  .row.distant .row-name { color: var(--text); }
+  @container (max-width: 760px) {
+    .stage.compact { grid-template-columns: minmax(0, 1fr) 232px; }
+    .row-out { display: none; }
+  }
+  @container (max-width: 520px) {
+    .stage.compact { grid-template-columns: minmax(0, 1fr); }
+    .roster { display: none; }
   }
   svg.wires {
     position: absolute;
