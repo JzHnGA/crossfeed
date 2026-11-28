@@ -51,7 +51,7 @@ cd app
 npm run build
 # Plain cargo, not `tauri build`: the CLI's cargo invocation trips the
 # Xcode-beta LINKEDIT bug on release-mode proc-macro dylibs.
-( cd src-tauri && cargo build --release --target aarch64-apple-darwin -p crossfeed-app )
+( cd src-tauri && cargo build --release --target aarch64-apple-darwin -p crossfeed-app --features tauri/custom-protocol )
 npx tauri bundle --bundles dmg --target aarch64-apple-darwin
 cd ..
 

@@ -22,10 +22,15 @@ Plain cargo is unaffected — so compile with cargo, package with Tauri:
 ```bash
 cd app
 npm run build
-cd src-tauri && cargo build --release --target aarch64-apple-darwin -p crossfeed-app
+cd src-tauri && cargo build --release --target aarch64-apple-darwin -p crossfeed-app --features tauri/custom-protocol
 cd .. && npx tauri bundle --bundles dmg --target aarch64-apple-darwin
 # → target/aarch64-apple-darwin/release/bundle/dmg/Crossfeed_X.Y.Z_aarch64.dmg
 ```
+
+`--features tauri/custom-protocol` is required: the Tauri CLI normally adds it.
+Without it the binary is a dev build that loads `devUrl`
+(`http://localhost:1420`) instead of the embedded `dist/`, and the app opens
+to a blank black window.
 
 Do NOT add rustflags workarounds to `.cargo/config.toml` to fix the
 dyld issue: rustc passes `-C link-arg` values to the linker verbatim, so
