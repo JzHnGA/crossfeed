@@ -40,7 +40,7 @@ a manual offset.
 ```sh
 cd hal
 make                # → Crossfeed.driver/
-./install.sh        # copies to ~/Library/Audio/Plug-Ins/HAL/ and restarts coreaudiod
+./install.sh        # copies to /Library/Audio/Plug-Ins/HAL/ (sudo) and restarts coreaudiod
 ./uninstall.sh
 ```
 
