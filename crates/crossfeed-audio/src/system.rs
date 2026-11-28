@@ -50,6 +50,11 @@ fn outputs_and_default() -> (Vec<String>, Option<String>) {
 /// meeting streaming drivers).
 pub fn is_virtual_output(name: &str) -> bool {
     let n = name.to_lowercase();
+    // Crossfeed's own virtual device (hal/): playing the delayed copy into
+    // it would loop straight back into capture and leave the Mac silent.
+    if n.trim() == "crossfeed" {
+        return true;
+    }
     [
         "cable input", "cable in ", "vb-audio", "voicemeeter", "steam streaming", "zoomaudio", "zoom audio",
         "nvidia broadcast", "virtual", "blackhole", "loopback", "soundflower", "teams audio", "discord",
@@ -65,7 +70,15 @@ pub fn is_virtual_output(name: &str) -> bool {
 pub fn suggested_local_output() -> Option<String> {
     let (outs, default) = outputs_and_default();
     if default.as_deref().is_some_and(is_virtual_output) {
-        return outs.into_iter().find(|o| !is_virtual_output(o));
+        // Prefer the built-in speakers: list order would otherwise hand the
+        // local copy to whatever comes first, e.g. an AirPlay speaker
+        // with two seconds of latency.
+        let real: Vec<String> = outs.into_iter().filter(|o| !is_virtual_output(o)).collect();
+        return real
+            .iter()
+            .find(|o| crate::output_transport(o) == crate::Transport::BuiltIn)
+            .or_else(|| real.first())
+            .cloned();
     }
     None
 }
@@ -129,4 +142,17 @@ pub fn doctor() -> Vec<Check> {
 
     checks.push(Check { ok: !outs.is_empty(), label: "Output devices".into(), detail: outs.join(", ") });
     checks
+}
+
+#[cfg(test)]
+mod virtual_output_tests {
+    use super::is_virtual_output;
+
+    #[test]
+    fn own_device_is_virtual() {
+        assert!(is_virtual_output("Crossfeed"));
+        assert!(is_virtual_output("BlackHole 2ch"));
+        assert!(!is_virtual_output("MacBook Pro Speakers"));
+        assert!(!is_virtual_output("JBL Clip 4"));
+    }
 }

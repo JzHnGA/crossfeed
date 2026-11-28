@@ -44,3 +44,4 @@ Thumbs.db
 # HAL virtual device build artifacts
 hal/Crossfeed.driver/
 hal/CrossfeedPlugIn.o
+hal/.signed

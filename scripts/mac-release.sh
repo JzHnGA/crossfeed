@@ -52,7 +52,14 @@ npm run build
 # Plain cargo, not `tauri build`: the CLI's cargo invocation trips the
 # Xcode-beta LINKEDIT bug on release-mode proc-macro dylibs.
 ( cd src-tauri && cargo build --release --target aarch64-apple-darwin -p crossfeed-app --features tauri/custom-protocol )
-npx tauri bundle --bundles dmg --target aarch64-apple-darwin
+# iCloud Drive (e.g. a checkout under ~/Documents) stamps Finder info on
+# the fresh .app, and codesign then refuses it ("resource fork, Finder
+# information, or similar detritus"). Bundle once, strip, bundle again.
+APP="../target/aarch64-apple-darwin/release/bundle/macos/Crossfeed.app"
+npx tauri bundle --bundles dmg --target aarch64-apple-darwin || {
+  [ -d "$APP" ] && xattr -cr "$APP" ../hal/Crossfeed.driver
+  npx tauri bundle --bundles dmg --target aarch64-apple-darwin
+}
 cd ..
 
 [ -f "$DMG" ] || { echo "missing $DMG — build failed"; exit 1; }

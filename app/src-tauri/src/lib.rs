@@ -5,6 +5,8 @@
 //! where ground truth is known.
 
 pub mod live;
+#[cfg(target_os = "macos")]
+mod driver;
 #[cfg(desktop)]
 mod tray;
 
@@ -209,7 +211,18 @@ macro_rules! blocking {
 type Live<'a> = tauri::State<'a, Arc<live::LiveService>>;
 
 #[tauri::command]
-async fn live_start_sender(state: Live<'_>, request: live::SendRequest) -> Result<(), String> {
+async fn live_start_sender(app: tauri::AppHandle, state: Live<'_>, request: live::SendRequest) -> Result<(), String> {
+    // The "Crossfeed device" source needs the virtual device: install it
+    // now if the launch prompt was cancelled.
+    #[cfg(target_os = "macos")]
+    if request.source == "hal" {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || driver::ensure(&app, true))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = &app;
     blocking!(state, |s| s.start_sender(request))?
 }
 
@@ -350,6 +363,8 @@ pub fn run() {
     let builder = builder
         .setup(move |app| {
             tray::install(app.handle(), for_tray.clone())?;
+            #[cfg(target_os = "macos")]
+            driver::ensure_at_launch(app.handle());
             Ok(())
         })
         .on_window_event(move |window, event| {

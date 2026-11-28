@@ -3,22 +3,31 @@
 SDK := $(shell xcrun --sdk macosx --show-sdk-path)
 BUNDLE := Crossfeed.driver
 BIN := $(BUNDLE)/Contents/MacOS/Crossfeed
+PLIST := $(BUNDLE)/Contents/Info.plist
+STAMP := .signed
 
 .PHONY: all clean
 
-all: $(BIN) $(BUNDLE)/Contents/Info.plist
+all: $(STAMP)
 
 $(BIN): CrossfeedPlugIn.c
 	mkdir -p $(BUNDLE)/Contents/MacOS
 	clang -dynamiclib $< -o $@ \
 		-isysroot $(SDK) \
-		-F $(SDK)/System/Library/Frameworks \
+		-arch arm64 -arch x86_64 \
+		-mmacosx-version-min=12.0 \
 		-framework CoreAudio -framework CoreFoundation \
 		-Wall -Werror
 
-$(BUNDLE)/Contents/Info.plist: Info.plist
+$(PLIST): Info.plist
 	mkdir -p $(BUNDLE)/Contents
 	cp Info.plist $@
 
+# Ad-hoc sign the whole bundle (seals Info.plist too); coreaudiod will not
+# load unsigned arm64 code.
+$(STAMP): $(BIN) $(PLIST)
+	codesign --force --sign - $(BUNDLE)
+	touch $@
+
 clean:
-	rm -rf $(BUNDLE)
+	rm -rf $(BUNDLE) $(STAMP)
