@@ -261,7 +261,6 @@ enum Cmd {
     Offset(String, f64, Reply<Result<(), String>>),
     Delay(f64, Reply<Result<(), String>>),
     Volume(String, f32, bool, Reply<Result<(), String>>),
-    SysVolume(String, f32, Reply<Result<(), String>>),
     Channel(String, u8, Reply<Result<(), String>>),
     Mix(String, [f32; 4], Reply<Result<(), String>>),
     Spectra(Reply<Spectra>),
@@ -336,9 +335,6 @@ impl LiveService {
     }
     pub fn set_volume(&self, id: String, volume: f32, muted: bool) -> Result<(), String> {
         self.call(|t| Cmd::Volume(id, volume, muted, t)).unwrap_or_else(|| Err("live service stopped".into()))
-    }
-    pub fn set_sys_volume(&self, id: String, level: f32) -> Result<(), String> {
-        self.call(|t| Cmd::SysVolume(id, level, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn set_channel(&self, id: String, channel: u8) -> Result<(), String> {
         self.call(|t| Cmd::Channel(id, channel, t)).unwrap_or_else(|| Err("live service stopped".into()))
@@ -628,22 +624,6 @@ impl Actor {
                         Err(_) => Err(format!("unknown device {id}")),
                     },
                     s @ Session::Receiver { .. } => s.receiver_for(&id).map(|h| h.set_volume(volume, muted)),
-                    Session::Idle => Err("no live session".into()),
-                };
-                let _ = reply.send(r);
-            }
-            Cmd::SysVolume(id, level, reply) => {
-                let level = level.clamp(0.0, 1.0);
-                let r = match &self.session {
-                    Session::Sender { handle, .. } if id == "local" => {
-                        handle.set_local_sys_volume(level);
-                        Ok(())
-                    }
-                    Session::Sender { handle, .. } => match id.parse::<SocketAddr>() {
-                        Ok(addr) => handle.set_peer_sys_volume(addr, level).map_err(|e| e.to_string()),
-                        Err(_) => Err(format!("unknown device {id}")),
-                    },
-                    s @ Session::Receiver { .. } => s.receiver_for(&id).map(|h| h.set_sys_volume(level)),
                     Session::Idle => Err("no live session".into()),
                 };
                 let _ = reply.send(r);

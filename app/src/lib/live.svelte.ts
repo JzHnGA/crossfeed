@@ -142,18 +142,16 @@ async function poll() {
     live.status = s;
     if (s.role === "sender" && Date.now() - lastDelayEdit > 1500) delaySync.apply(s.baseDelayMs || s.targetDelayMs);
     const all = allDevices(s);
-    // Re-apply each device's remembered trim and level the first time it
-    // shows up. On the sender, also set its OS volume to the master (a
-    // device that joins later follows the master like the rest). A receiver
-    // does not push its own stored master on join: the sender's master
-    // reaches it at the same moment and the two would race.
+    // Re-apply each device's remembered trim the first time it shows up,
+    // and bring its volume to slider × master (a device that joins later
+    // follows the master like the rest). Only the sender does this for the
+    // volume: a receiver's own stored levels would race the sender's.
     for (const d of all) {
       trackOffset(d);
       if (restored.has(d.id)) continue;
       restored.add(d.id);
       const v = effectiveVolume(d.name);
-      if (Math.abs(v.volume - d.volume) > 0.005 || v.muted !== d.muted) apply(d.id, v.volume, v.muted);
-      if (s.role === "sender") applySys(d.id);
+      if (s.role === "sender" && (Math.abs(v.volume - d.volume) > 0.005 || v.muted !== d.muted)) apply(d.id, v.volume, v.muted);
     }
     if (![...all, ...(s.peers ?? [])].some((d) => d.id === live.selected)) live.selected = s.devices[0]?.id ?? s.local?.id ?? null;
     syncLayout(s);
@@ -381,13 +379,16 @@ export function setOffset(id: string, name: string, ms: number) {
   debounce("o" + id, () => liveApi.setOffset(id, ms).catch(fail));
 }
 
-// ── Volume: master + per-device ──
-// The master is every device's real output volume: it sets the operating
-// system's volume of the output each device plays on (master 100 % = the
-// speaker at 100 %). A device whose output has no OS volume control applies
-// it as gain instead. Each device's own slider is Crossfeed's gain on top
-// (its balance in the group), remembered per device name across sessions.
-// Muted if either the master or the device is muted.
+// ── Volume: per-device × master ──
+// Every device's volume is its real OS output volume (the receiver sets the
+// system volume of the output it plays on; one without an OS volume control
+// applies it as gain instead). A device plays at  slider × master : the
+// device's own slider (`base`, what it plays at with the master at 100 %)
+// sets its balance in the group, and the master raises or lowers all of
+// them together, keeping that balance. The device sliders show the actual
+// volume, so they follow the master; dragging one sets a new base relative
+// to the current master. Bases are remembered per device name. Muted if
+// either the master or the device is muted.
 export const master = $state({
   value: clamp01(Number(localStorage.getItem(MASTER_KEY) ?? "1") || 0),
   muted: localStorage.getItem(MASTER_KEY + ".muted") === "1",
@@ -397,7 +398,7 @@ function clamp01(x: number) {
   return Math.min(1, Math.max(0, x));
 }
 
-/** A device's own level (its gain in Crossfeed), from storage; 1 if never set. */
+/** A device's own level (master at 100 %), from storage; 1 if never set. */
 function baseOf(name: string): number {
   return savedVolume(name)?.volume ?? 1;
 }
@@ -407,9 +408,9 @@ function ownMuted(name: string): boolean {
   return savedVolume(name)?.muted ?? false;
 }
 
-/** The level and mute to send to a device's own slider/gain right now. */
+/** A device's actual volume right now: slider × master. */
 export function effectiveVolume(name: string): { volume: number; muted: boolean } {
-  return { volume: clamp01(baseOf(name)), muted: master.muted || ownMuted(name) };
+  return { volume: clamp01(baseOf(name) * master.value), muted: master.muted || ownMuted(name) };
 }
 
 /**
@@ -443,28 +444,22 @@ function overlayInFlight(s: LiveStatus) {
   }
 }
 
-/** A device's own slider / mute button. */
+/** A device's own slider / mute button: `volume` is the actual level shown. */
 export function setVolume(id: string, name: string, volume: number, muted: boolean) {
-  saveVolume(name, clamp01(volume), muted);
+  const base = master.value > 0.02 ? clamp01(volume / master.value) : baseOf(name);
+  saveVolume(name, base, muted);
   apply(id, clamp01(volume), muted || master.muted);
 }
 
-/** Set a device's OS output volume to the master level. */
-function applySys(id: string) {
-  const level = master.value;
-  debounce("s" + id, () => liveApi.setSysVolume(id, level).catch(fail));
-}
-
-/** Push the master to every device (OS volume, and mute via its gain). */
+/** Push every device to slider × master. */
 function applyMaster() {
   for (const d of allDevices(live.status)) {
     const e = effectiveVolume(d.name);
     apply(d.id, e.volume, e.muted);
-    applySys(d.id);
   }
 }
 
-/** Set the master level (0–1): every device's OS output volume. */
+/** Set the master level (0–1) and scale every device's volume with it. */
 export function setMaster(value: number) {
   master.value = clamp01(value);
   master.muted = false;
@@ -477,10 +472,7 @@ export function setMaster(value: number) {
 export function setMasterMuted(muted: boolean) {
   master.muted = muted;
   localStorage.setItem(MASTER_KEY + ".muted", muted ? "1" : "0");
-  for (const d of allDevices(live.status)) {
-    const e = effectiveVolume(d.name);
-    apply(d.id, e.volume, e.muted);
-  }
+  applyMaster();
 }
 
 /** VolumeControl handler: a click with an unchanged level is the mute button. */
