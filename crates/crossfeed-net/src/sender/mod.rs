@@ -782,6 +782,24 @@ impl SenderHandle {
         self.shared.local_net.as_ref().map(|n| n.lock().unwrap().stats())
     }
 
+    /// The sender's own speakers' trim, ns.
+    pub fn local_offset_ns(&self) -> i64 {
+        self.shared.local_offset_ns.load(Ordering::Relaxed)
+    }
+
+    /// How long after capture this machine's own speakers play a sample,
+    /// ns: the shared delay, plus the local trim and the local scheduler's
+    /// adaptive network headroom. This is the audio delay a video player on
+    /// this Mac has to match. Without local playback (no in-sync speakers
+    /// here) the shared delay alone.
+    pub fn local_presentation_delay_ns(&self) -> i64 {
+        let mut ns = self.target_delay_ns();
+        if let Some(st) = self.local_stats() {
+            ns += self.local_offset_ns() + (st.adaptive_delay_ms.max(0.0) * 1e6) as i64;
+        }
+        ns.max(0)
+    }
+
     pub fn set_local_offset_ns(&self, ns: i64) {
         self.shared.local_offset_ns.store(ns, Ordering::Relaxed);
         if let Some(n) = &self.shared.local_net {

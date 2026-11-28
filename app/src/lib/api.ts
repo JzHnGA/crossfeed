@@ -151,6 +151,10 @@ export interface LiveStatus {
   source: string | null;
   localOutput: string | null;
   targetDelayMs: number;
+  /** Sender: how long after capture this computer's speakers play, ms. */
+  videoDelayMs: number;
+  /** Sender: videoDelayMs is reported to macOS as the device's latency. */
+  videoDelayReported: boolean;
   senderName: string | null;
   senderAddr: string | null;
   uptimeS: number;

@@ -181,6 +181,7 @@ pub fn send(a: &Args) -> R {
     run_loop(a, |t| {
         handle.maintain();
         capture.maintain();
+        capture.set_presentation_latency_ns(handle.local_presentation_delay_ns());
         if sync_every.is_some_and(|_| t >= next_round) {
             next_round = t + sync_every.unwrap();
             let mut devices: Vec<CalibrationDevice> =
