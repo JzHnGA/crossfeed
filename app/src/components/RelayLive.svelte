@@ -19,8 +19,13 @@
       .filter((o) => o.name !== live.status?.localOutput && !extras.some((x) => x.output === o.name))
       .sort((a, b) => Number(isWireless(b.transport)) - Number(isWireless(a.transport))),
   );
+  // Keep the list current during a session: a speaker paired in Bluetooth
+  // settings after the session started must show up without a restart.
   $effect(() => {
-    if (role === "receiver" || role === "sender") loadOutputs();
+    if (role !== "receiver" && role !== "sender") return;
+    loadOutputs();
+    const timer = setInterval(loadOutputs, 3000);
+    return () => clearInterval(timer);
   });
   let senders = $derived(live.peers.filter((p) => p.role === "sender"));
   let codeOk = $derived(/^\d{6}$/.test(live.code.replace(/[\s-]/g, "")));
@@ -92,7 +97,7 @@
           {/each}
         </ul>
       {/if}
-      <select class="text" onfocus={loadOutputs} disabled={live.busy || (live.outputs.length > 0 && choosable.length === 0)}
+      <select class="text" onfocus={loadOutputs} disabled={live.busy}
         onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ""; if (v) addOutput(v); }}>
         <option value="" selected>{t("multi.pick")}</option>
         {#each choosable as o (o.name)}
@@ -131,7 +136,7 @@
         {/each}
       </ul>
     {/if}
-    <select class="text" onfocus={loadOutputs} disabled={live.busy || (live.outputs.length > 0 && choosable.length === 0)}
+    <select class="text" onfocus={loadOutputs} disabled={live.busy}
       onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ""; if (v) addOutput(v); }}>
       <option value="" selected>{t("multi.pick")}</option>
       {#each choosable as o (o.name)}

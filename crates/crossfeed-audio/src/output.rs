@@ -60,18 +60,42 @@ pub fn open_output(name: Option<&str>) -> Result<OutputDevice, Error> {
     #[cfg(target_os = "ios")]
     crate::ios_session::activate()?;
     let host = cpal::default_host();
-    let device = match name {
-        None => host.default_output_device().ok_or("no default output device")?,
-        Some(want) => {
-            let want = want.to_lowercase();
-            host.output_devices()?
-                .find(|d| d.description().map(|x| x.name().to_lowercase().contains(&want)).unwrap_or(false))
-                .ok_or_else(|| format!("no output device matching \"{want}\""))?
-        }
+    let Some(want) = name else {
+        let device = host.default_output_device().ok_or("no default output device")?;
+        return match device.default_output_config() {
+            Ok(c) => {
+                let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "unknown".into());
+                Ok(OutputDevice { device, config: c.config(), name })
+            }
+            // On Windows cpal opens "the default device" through
+            // ActivateAudioInterfaceAsync, which can fail where opening the
+            // same endpoint directly works (seen in the app as "Failed to get
+            // audio client: RPC_E_CHANGED_MODE"). Open the current default by
+            // name instead; Playback reopens it when the default changes.
+            Err(e) => match default_output_name() {
+                Some(n) => open_exact(&host, &n).map_err(|e2| format!("{e}; opening \"{n}\" directly also failed: {e2}").into()),
+                None => Err(e.into()),
+            },
+        };
     };
+    let want = want.to_lowercase();
+    let device = host
+        .output_devices()?
+        .find(|d| d.description().map(|x| x.name().to_lowercase().contains(&want)).unwrap_or(false))
+        .ok_or_else(|| format!("no output device matching \"{want}\""))?;
     let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "unknown".into());
     let config = device.default_output_config()?.config();
     Ok(OutputDevice { device, config, name })
+}
+
+/// Open the output whose name is exactly `name`.
+fn open_exact(host: &cpal::Host, name: &str) -> Result<OutputDevice, Error> {
+    let device = host
+        .output_devices()?
+        .find(|d| d.description().map(|x| x.name() == name).unwrap_or(false))
+        .ok_or_else(|| format!("no output device \"{name}\""))?;
+    let config = device.default_output_config()?.config();
+    Ok(OutputDevice { device, config, name: name.to_string() })
 }
 
 impl OutputDevice {

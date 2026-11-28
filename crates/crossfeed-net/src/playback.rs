@@ -121,7 +121,12 @@ impl Playback {
         self.last_check = Instant::now();
         let target = resolve(&self.choice);
         let failed = self.output.as_ref().map_or(true, |o| o.failed());
-        if failed || target != self.target {
+        // Following the default but opened by name (the fallback in
+        // `open_output`, which does not reroute by itself): reopen when the
+        // default moves to another device.
+        let default_moved = target.is_none()
+            && self.output.as_ref().is_some_and(|o| crossfeed_audio::default_output_name().is_some_and(|d| d != o.name));
+        if failed || target != self.target || default_moved {
             self.target = target;
             self.rebuilds += 1;
             if let Err(e) = self.open() {
