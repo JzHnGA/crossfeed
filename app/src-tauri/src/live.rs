@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 const HISTORY_S: f64 = 60.0;
 const MAX_WINDOW_S: f64 = 10.0;
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendRequest {
     /// "system" or "tone".
@@ -477,23 +477,11 @@ struct Actor {
     history: HashMap<String, VecDeque<(f64, f64, bool)>>,
     peak: Option<f32>,
     next_extra: u32,
-    /// The running sender's request, to restart it on another capture path.
-    last_send: Option<SendRequest>,
-    /// Since when the Mac's output and the capture path disagree.
-    route_mismatch: Option<Instant>,
 }
 
 impl Default for Actor {
     fn default() -> Self {
-        Self {
-            session: Session::Idle,
-            started: Instant::now(),
-            history: HashMap::new(),
-            peak: None,
-            next_extra: 1,
-            last_send: None,
-            route_mismatch: None,
-        }
+        Self { session: Session::Idle, started: Instant::now(), history: HashMap::new(), peak: None, next_extra: 1 }
     }
 }
 
@@ -907,14 +895,10 @@ impl Actor {
                 local_gain: if r.mute { 0.0 } else { 1.0 },
                 local_volume: r.local_volume,
                 advertise: true,
-                code: r.code.clone(),
+                code: r.code,
             },
             rx,
         )?;
-        let mut again = r.clone();
-        again.code = Some(handle.code.clone());
-        self.last_send = Some(again);
-        self.route_mismatch = None;
         self.session = Session::Sender { handle, capture, local_offset_ms: r.local_offset_ms, extras: Vec::new() };
         Ok(())
     }
@@ -1022,42 +1006,7 @@ impl Actor {
         }
     }
 
-    /// "System audio" on a Mac captures from the Crossfeed device while it
-    /// is the output and with a process tap otherwise (see
-    /// `start_system_capture`). That choice is made when the session starts;
-    /// when the user switches the Mac's output mid-session, restart the
-    /// sender on the matching path (same code, so receivers rejoin).
-    /// Otherwise the tap captures a device nobody hears, or the driver's
-    /// audio goes nowhere, and the device reports no delay to video players.
-    #[cfg(target_os = "macos")]
-    fn follow_output_route(&mut self) {
-        let Session::Sender { handle, capture, .. } = &self.session else {
-            self.route_mismatch = None;
-            return;
-        };
-        let Some(req) = self.last_send.as_ref().filter(|r| r.source == "system") else { return };
-        let want_hal = crossfeed_audio::default_output_name().is_some_and(|n| crossfeed_audio::system::is_crossfeed_device(&n));
-        if want_hal == capture.reports_presentation_latency() {
-            self.route_mismatch = None;
-            return;
-        }
-        // Wait a second: the output may still be switching.
-        let since = *self.route_mismatch.get_or_insert_with(Instant::now);
-        if since.elapsed() < Duration::from_secs(1) {
-            return;
-        }
-        let mut req = req.clone();
-        req.delay_ms = handle.base_delay_ns() as f64 / 1e6;
-        req.local_offset_ms = handle.local_offset_ns() as f64 / 1e6;
-        self.reset();
-        if let Err(e) = self.start_sender(req) {
-            eprintln!("restarting the sender for the new output failed: {e}");
-        }
-    }
-
     fn sample(&mut self) {
-        #[cfg(target_os = "macos")]
-        self.follow_output_route();
         // A receiver whose sender vanished (stopped, or the path died)
         // returns to idle on its own: the UI stops showing a dead session
         // and auto-connect is free to rejoin.
