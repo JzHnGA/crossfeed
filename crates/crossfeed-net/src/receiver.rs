@@ -244,6 +244,7 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
                     }
                     Ok(Message::SetVolume { volume, muted, .. }) => lvl.set(volume, muted),
                     Ok(Message::SetChannel { channel, .. }) => lvl.set_channel(channel),
+                    Ok(Message::SetMix { m, .. }) => lvl.set_mix(m),
                     Ok(Message::Layout { version, json, .. }) => {
                         // Ignore an older copy that arrived late.
                         let mut l = layout.lock().unwrap();
@@ -496,6 +497,11 @@ impl ReceiverHandle {
 
     pub fn channel(&self) -> crossfeed_core::packet::Channel {
         self.level.channel()
+    }
+
+    /// Play a free 2×2 output matrix (room surround mode).
+    pub fn set_mix(&self, m: [f32; 4]) {
+        self.level.set_mix(m);
     }
 
     pub fn volume(&self) -> (f32, bool) {

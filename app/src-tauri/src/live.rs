@@ -250,6 +250,7 @@ enum Cmd {
     Delay(f64, Reply<Result<(), String>>),
     Volume(String, f32, bool, Reply<Result<(), String>>),
     Channel(String, u8, Reply<Result<(), String>>),
+    Mix(String, [f32; 4], Reply<Result<(), String>>),
     Spectra(Reply<Spectra>),
     Output(String, Option<String>, Reply<Result<(), String>>),
     AutoDelay(bool, Reply<Result<(), String>>),
@@ -309,6 +310,9 @@ impl LiveService {
     }
     pub fn set_channel(&self, id: String, channel: u8) -> Result<(), String> {
         self.call(|t| Cmd::Channel(id, channel, t)).unwrap_or_else(|| Err("live service stopped".into()))
+    }
+    pub fn set_mix(&self, id: String, m: [f32; 4]) -> Result<(), String> {
+        self.call(|t| Cmd::Mix(id, m, t)).unwrap_or_else(|| Err("live service stopped".into()))
     }
     pub fn set_output(&self, id: String, name: Option<String>) -> Result<(), String> {
         self.call(|t| Cmd::Output(id, name, t)).unwrap_or_else(|| Err("live service stopped".into()))
@@ -573,6 +577,21 @@ impl Actor {
                         Err(_) => Err(format!("unknown device {id}")),
                     },
                     s @ Session::Receiver { .. } => s.receiver_for(&id).map(|h| h.set_volume(volume, muted)),
+                    Session::Idle => Err("no live session".into()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Mix(id, m, reply) => {
+                let r = match &self.session {
+                    Session::Sender { handle, .. } if id == "local" => {
+                        handle.set_local_mix(m);
+                        Ok(())
+                    }
+                    Session::Sender { handle, .. } => match id.parse::<SocketAddr>() {
+                        Ok(addr) => handle.set_peer_mix(addr, m).map_err(|e| e.to_string()),
+                        Err(_) => Err(format!("unknown device {id}")),
+                    },
+                    s @ Session::Receiver { .. } => s.receiver_for(&id).map(|h| h.set_mix(m)),
                     Session::Idle => Err("no live session".into()),
                 };
                 let _ = reply.send(r);
