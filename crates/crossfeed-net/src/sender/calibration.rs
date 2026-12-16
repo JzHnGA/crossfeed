@@ -326,9 +326,23 @@ impl SenderHandle {
             .name("cf-cal-feed".into())
             .spawn(move || feed_clicks(rate, channels, &train, first_capture_ns, cal_tx))
             .map_err(|e| Box::new(e) as Error)?;
+        // Watch what the measured receiver says it plays while the mic
+        // records: tells "the device never played the clicks" apart from
+        // "it played them and the mic missed them".
+        let probe = dev.addr.map(|addr| {
+            let shared = self.shared.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let s2 = stop.clone();
+            let t = std::thread::Builder::new().name("cf-cal-probe".into()).spawn(move || probe_peer(&shared, addr, &s2)).ok();
+            (stop, t)
+        });
         let mic_res = crossfeed_audio::mic::capture_from(mic, mic_duration);
         self.shared.calibration_source.lock().unwrap().take();
         let _ = feeder.join();
+        let probe = probe.and_then(|(stop, t)| {
+            stop.store(true, Ordering::Relaxed);
+            t?.join().ok()
+        });
         let mic = mic_res?;
         // Scheduler target = capture + shared_delay + offset. The
         // microphone may run at a different rate than the engine, so
@@ -362,12 +376,85 @@ impl SenderHandle {
             },
             wav.map(|p| format!(" (recording: {})", p.display())).unwrap_or_default(),
         );
+        let line = match probe {
+            Some(p) => format!("{line} | device side: {p}"),
+            None => line,
+        };
         eprintln!("{line}");
         // The app's stderr goes nowhere when launched from Finder: keep the
         // line next to the recordings so a "not heard" can be explained.
         append_log(&line);
         Ok(round)
     }
+}
+
+/// What a receiver reported about its own playback during one round.
+#[derive(Default)]
+struct Probe {
+    reports: u32,
+    /// Loudest display band seen (0–255): what the device itself rendered,
+    /// after its volume.
+    max_band: u8,
+    /// Reports that said "muted" or volume 0.
+    silent_reports: u32,
+    /// Sync states seen ([`crossfeed_core::SyncState`] as u8), in order.
+    states: Vec<u8>,
+    first: Option<Report>,
+    last: Option<Report>,
+    output: String,
+}
+
+impl std::fmt::Display for Probe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Some(a), Some(b)) = (&self.first, &self.last) else {
+            return write!(f, "no reports");
+        };
+        write!(
+            f,
+            "output {:?}, {} reports, loudest band {}, muted/zero-volume reports {}, states {:?}, resyncs +{}, late +{}, dropped +{}, missing frames +{}, buffer {:.0} ms, output latency {:.0} ms",
+            self.output,
+            self.reports,
+            self.max_band,
+            self.silent_reports,
+            self.states,
+            b.resyncs.saturating_sub(a.resyncs),
+            b.late_packets.saturating_sub(a.late_packets),
+            b.dropped_packets.saturating_sub(a.dropped_packets),
+            b.missing_frames.saturating_sub(a.missing_frames),
+            b.buffer_ms,
+            b.output_latency_ms,
+        )
+    }
+}
+
+/// Sample a receiver's latest report every 50 ms until `stop`.
+fn probe_peer(shared: &Shared, addr: SocketAddr, stop: &AtomicBool) -> Probe {
+    let mut p = Probe::default();
+    let mut last_packets = None;
+    while !stop.load(Ordering::Relaxed) {
+        let r = shared.peers.lock().unwrap().get(&addr).and_then(|x| x.report.clone());
+        if let Some(r) = r {
+            // Count each report once (they arrive every 100 ms).
+            if last_packets != Some(r.packets) {
+                last_packets = Some(r.packets);
+                p.reports += 1;
+                p.max_band = p.max_band.max(r.spectrum.iter().copied().max().unwrap_or(0));
+                if r.muted || r.volume <= 0.0 {
+                    p.silent_reports += 1;
+                }
+                if p.states.last() != Some(&r.state) {
+                    p.states.push(r.state);
+                }
+                p.output = r.output.clone();
+                if p.first.is_none() {
+                    p.first = Some(r.clone());
+                }
+                p.last = Some(r);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    p
 }
 
 /// Folder for calibration recordings and the calibration log.
