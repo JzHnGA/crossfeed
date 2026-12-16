@@ -340,34 +340,78 @@ impl SenderHandle {
         let found = calibrate::detect(&mic.samples, mic_rate, &template, expected_first, clicks);
         let peak = mic.samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         let peak_db = 20.0 * peak.max(1e-9).log10();
-        let wav = dump_recording(&dev.name, &mic.samples, mic_rate);
         let round: Round = match found {
             Ok(m) => Ok(m),
             Err(calibrate::Miss::Silent) => Err(STATUS_MIC_SILENT),
             Err(calibrate::Miss::NotFound) if mic_rate < 32_000 => Err(STATUS_MIC_LOW_RATE),
             Err(calibrate::Miss::NotFound) => Err(STATUS_NOT_HEARD),
         };
-        eprintln!(
-            "calibration: {} — mic {} Hz, {:.1} s, peak {peak_db:.0} dBFS, expected first click at {:.2} s: {}{}",
+        let wav = dump_recording(&dev.name, &mic.samples, mic_rate, round.is_err());
+        let line = format!(
+            "calibration: {} — mic {} Hz, {:.1} s, peak {peak_db:.0} dBFS, expected first click at {:.2} s, shared delay {:.0} ms, trim {:+.1} ms, headroom {:.0} ms: {}{}",
             dev.name,
             mic_rate,
             mic.samples.len() as f64 / mic_rate as f64,
             expected_first / mic_rate as f64,
+            target_delay_ns as f64 / 1e6,
+            offset_ns as f64 / 1e6,
+            adaptive_ns as f64 / 1e6,
             match round {
                 Ok((d, sp)) => format!("heard, {:+.1} ms ±{:.1}", d * 1e3, sp * 1e3),
                 Err(s) => s.to_string(),
             },
             wav.map(|p| format!(" (recording: {})", p.display())).unwrap_or_default(),
         );
+        eprintln!("{line}");
+        // The app's stderr goes nowhere when launched from Finder: keep the
+        // line next to the recordings so a "not heard" can be explained.
+        append_log(&line);
         Ok(round)
+    }
+}
+
+/// Folder for calibration recordings and the calibration log.
+fn calibration_dir() -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("crossfeed-calibration");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Misses kept per folder (oldest deleted first).
+const KEPT_MISSES: usize = 10;
+/// The log is cut back to its newer half past this size.
+const LOG_MAX_BYTES: u64 = 256 * 1024;
+
+/// Append one line (with a Unix timestamp) to `calibration.log` in the
+/// calibration folder.
+fn append_log(line: &str) {
+    use std::io::Write;
+    let Some(dir) = calibration_dir() else { return };
+    let path = dir.join("calibration.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
+        if let Ok(old) = std::fs::read_to_string(&path) {
+            // Cut at a line break past the middle (a byte index there may
+            // fall inside a multi-byte character; '\n' never does).
+            let mid = old.len() / 2;
+            let keep = old.as_bytes()[mid..].iter().position(|&b| b == b'\n').map_or("", |i| &old[mid + i + 1..]);
+            let _ = std::fs::write(&path, keep);
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{} {line}", unix_secs());
     }
 }
 
 /// Keep the last calibration recording of each device as a WAV in the temp
 /// folder, so a "not heard" can be checked by ear (or sent in a bug report).
-fn dump_recording(device: &str, samples: &[f32], rate: u32) -> Option<std::path::PathBuf> {
-    let dir = std::env::temp_dir().join("crossfeed-calibration");
-    std::fs::create_dir_all(&dir).ok()?;
+/// A missed round is also kept under its own timestamped name, so a later
+/// successful round does not overwrite the evidence.
+fn dump_recording(device: &str, samples: &[f32], rate: u32, missed: bool) -> Option<std::path::PathBuf> {
+    let dir = calibration_dir()?;
     let safe: String = device.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let path = dir.join(format!("{safe}.wav"));
     let mut b = Vec::with_capacity(44 + samples.len() * 2);
@@ -387,7 +431,30 @@ fn dump_recording(device: &str, samples: &[f32], rate: u32) -> Option<std::path:
     for &v in samples {
         b.extend_from_slice(&((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
     }
-    std::fs::write(&path, b).ok()?;
+    std::fs::write(&path, &b).ok()?;
+    if missed {
+        let miss = dir.join(format!("miss-{}-{safe}.wav", unix_secs()));
+        if std::fs::write(&miss, &b).is_ok() {
+            prune_misses(&dir);
+            return Some(miss);
+        }
+    }
     Some(path)
+}
+
+/// Delete all but the newest [`KEPT_MISSES`] missed-round recordings.
+fn prune_misses(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut misses: Vec<String> = rd
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with("miss-") && n.ends_with(".wav"))
+        .collect();
+    // "miss-<unix secs>-…": the same digit count for centuries, so the
+    // name order is the time order.
+    misses.sort();
+    let extra = misses.len().saturating_sub(KEPT_MISSES);
+    for n in &misses[..extra] {
+        let _ = std::fs::remove_file(dir.join(n));
+    }
 }
 
