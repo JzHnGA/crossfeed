@@ -54,6 +54,11 @@ impl SysMaster {
         }
     }
 
+    /// A calibration boost is on.
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
     /// Put every output's OS volume back as it was before the session.
     pub fn restore(&mut self) {
         for s in self.saved.drain(..) {
