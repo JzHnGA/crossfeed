@@ -45,6 +45,11 @@ impl SenderHandle {
 
         // Align to the slowest measured device.
         let max_delay = results.iter().filter_map(|(_, r)| r.ok()).map(|(d, _)| d).fold(f64::MIN, f64::max);
+        // Once aligned, every device is heard `max_delay` behind its
+        // schedule: that, not 0, is what the trackers must hold.
+        if max_delay > f64::MIN {
+            self.shared.acoustic_target_ns.store((max_delay * 1e9).round() as i64, Ordering::Relaxed);
+        }
         let mut out = Vec::new();
         for (dev, r) in results {
             let (delay, spread) = match r {
@@ -85,12 +90,15 @@ impl SenderHandle {
     /// re-buffered — and calibration should be redone). Nothing is changed.
     pub fn verify_calibration(&self, devices: &[CalibrationDevice], mic: Option<&str>) -> Result<Vec<CalibrationOutcome>, Error> {
         let results = self.measure_isolated(devices, mic)?;
+        // Relative to what calibration aligned everyone to, so a calibrated
+        // group reads ≈ 0 (devices are heard together, not at 0 ms).
+        let target_ms = acoustic_target_ms(&self.shared).unwrap_or(0.0);
         Ok(results
             .into_iter()
             .map(|(dev, r)| CalibrationOutcome {
                 name: dev.name.clone(),
                 addr: dev.addr,
-                measured_delay_ms: r.map(|m| m.0 * 1e3).unwrap_or(f64::NAN),
+                measured_delay_ms: r.map(|m| m.0 * 1e3 - target_ms).unwrap_or(f64::NAN),
                 offset_ms: 0.0,
                 status: match r {
                     Ok(_) => STATUS_OK,

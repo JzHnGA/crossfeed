@@ -116,6 +116,18 @@ pub fn servo_step(residual_ms: f64, trim_ms: f64, wireless: bool, prev_big: Opti
     ServoStep { delta_ms: delta, trim_ms: trim_ms + delta.unwrap_or(0.0), big_rounds, jumped: false }
 }
 
+/// [`servo_step`], or no correction at all before the group has been
+/// calibrated this session: without calibration's alignment there is no
+/// shared residual to hold, and nudging every device toward its own
+/// absolute 0 is exactly what tore a calibrated group apart.
+pub(super) fn held_step(residual_ms: f64, trim_ms: f64, wireless: bool, prev_big: Option<f64>, calibrated: bool) -> ServoStep {
+    if calibrated {
+        servo_step(residual_ms, trim_ms, wireless, prev_big)
+    } else {
+        ServoStep { delta_ms: None, trim_ms, big_rounds: 0, jumped: false }
+    }
+}
+
 /// One servo step: correct a fraction of the residual, clamped per step and
 /// in total, with a dead zone so jitter is not chased. `residual_ms` is the
 /// measured minus expected delay (+ = late); the returned trim DELTA is added
@@ -210,6 +222,8 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
             .collect()
     };
 
+    // What calibration aligned the group to; residuals are measured from it.
+    let target_ms = acoustic_target_ms(shared);
     let mut entries: Vec<ServoDevice> = Vec::new();
     let mut error: Option<String> = None;
     let mut prev = shared.servo.state.lock().unwrap();
@@ -259,9 +273,9 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
                 .unwrap_or(0);
             match servo_measure(shared, (cur_ms * 1e6).round() as i64, adaptive_ns, servo_clicks(wireless)) {
                 Some((residual_s, spread_s)) => {
-                    let residual_ms = residual_s * 1e3;
+                    let residual_ms = residual_s * 1e3 - target_ms.unwrap_or(0.0);
                     let (trim, prev_big) = prior(local_name, &prev);
-                    let step = servo_step(residual_ms, trim, wireless, prev_big);
+                    let step = held_step(residual_ms, trim, wireless, prev_big, target_ms.is_some());
                     if step.jumped {
                         eprintln!("servo: {local_name} latency jumped {residual_ms:+.1} ms (confirmed), corrected at once");
                     }
@@ -297,9 +311,9 @@ fn run_servo_round(shared: &Shared, socket: &UdpSocket, local_name: &str, has_lo
         measured_any = true;
         match servo_measure(shared, (offset_ms * 1e6) as i64, (adaptive_ms * 1e6) as i64, servo_clicks(wireless)) {
             Some((residual_s, spread_s)) => {
-                let residual_ms = residual_s * 1e3;
+                let residual_ms = residual_s * 1e3 - target_ms.unwrap_or(0.0);
                 let (trim, prev_big) = prior(&name, &prev);
-                let step = servo_step(residual_ms, trim, wireless, prev_big);
+                let step = held_step(residual_ms, trim, wireless, prev_big, target_ms.is_some());
                 if step.jumped {
                     eprintln!("servo: {name} latency jumped {residual_ms:+.1} ms (confirmed), corrected at once");
                 }

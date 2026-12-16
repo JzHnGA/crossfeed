@@ -101,6 +101,16 @@ struct Peer {
 /// receiver onward shares a slot (its watermark is then ambiguous).
 pub const WATERMARK_SLOTS: usize = 8;
 
+/// [`Shared::acoustic_target_ns`] before any calibration.
+const NO_TARGET: i64 = i64::MIN;
+
+/// The calibrated group residual (ms) the trackers hold every device at,
+/// or `None` before the first calibration of this session.
+fn acoustic_target_ms(shared: &Shared) -> Option<f64> {
+    let ns = shared.acoustic_target_ns.load(Ordering::Relaxed);
+    (ns != NO_TARGET).then(|| ns as f64 / 1e6)
+}
+
 fn wm_shift(slot: usize) -> usize {
     Watermark::shift_for(slot % WATERMARK_SLOTS, WATERMARK_SLOTS)
 }
@@ -143,6 +153,15 @@ struct Shared {
     /// Manual trim of this machine's own speakers (ms→ns); shared so the
     /// servo thread can nudge it.
     local_offset_ns: Arc<AtomicI64>,
+    /// How late (ns) the last calibration heard every device once aligned:
+    /// it lines all speakers up with the slowest one, so they are all heard
+    /// this far behind the schedule (unreported output latency plus the air
+    /// path). The servo and the watermark tracker hold each device at this
+    /// residual, not at 0 — chasing 0 pulled each device toward its own
+    /// absolute latency at its own pace and limit, so the group drifted
+    /// apart again after calibration. [`NO_TARGET`] = not calibrated in
+    /// this session: the trackers measure but do not correct.
+    acoustic_target_ns: AtomicI64,
     /// This machine's own output link type (`Transport` as u8), refreshed by
     /// `SenderHandle::maintain` so the servo thread can pace wireless
     /// devices more often.
@@ -259,6 +278,7 @@ pub fn start_sender(opts: SenderOptions, mut capture: CaptureRx) -> Result<Sende
         measure_lock: Mutex::new(()),
         local_net,
         local_offset_ns: Arc::new(AtomicI64::new(opts.local_offset_ns)),
+        acoustic_target_ns: AtomicI64::new(NO_TARGET),
         local_transport: AtomicU8::new(local_transport),
         servo: ServoShared::default(),
         layout: Mutex::new((0, String::new())),

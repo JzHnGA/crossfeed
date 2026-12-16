@@ -55,6 +55,18 @@ impl Track {
         Self { name: name.to_string(), ..Default::default() }
     }
 
+    /// Record a reading for the status line without correcting anything
+    /// (the group has not been calibrated this session).
+    pub(super) fn note(&mut self, reading: Option<(f64, f32)>, now: Instant) -> Option<f64> {
+        self.recent.clear();
+        if let Some((r, snr)) = reading {
+            self.heard = Some(now);
+            self.snr = snr;
+            self.residual_ms = Some(r);
+        }
+        None
+    }
+
     /// Feed one reading (residual ms and SNR, or `None` = not heard).
     /// Returns the offset change to apply now, if any.
     pub(super) fn observe(&mut self, reading: Option<(f64, f32)>, wireless: bool, now: Instant) -> Option<f64> {
@@ -283,12 +295,17 @@ pub(super) fn track_loop(shared: Arc<Shared>, socket: UdpSocket, local_name: Str
             .collect();
         let target_ns = shared.target_delay_ns.load(Ordering::Relaxed);
         let readings = measure(shared.rate, anchor, target_ns, &mic.samples, mic.sample_rate, mic.start_ns, &probes);
+        // Residuals count from what calibration aligned the group to (every
+        // device heard that far behind its schedule), not from 0.
+        let calibrated = acoustic_target_ms(&shared);
+        let readings = readings.into_iter().map(|r| r.map(|(ms, snr)| (ms - calibrated.unwrap_or(0.0), snr)));
         let now = Instant::now();
         let mut st = shared.wm_track.state.lock().unwrap();
         let old = std::mem::take(&mut st.tracks);
         for (d, reading) in devices.iter().zip(readings) {
             let mut t = old.iter().find(|t| t.name == d.name).cloned().unwrap_or_else(|| Track::new(&d.name));
-            if let Some(delta) = t.observe(reading, d.wireless, now) {
+            let fix = if calibrated.is_some() { t.observe(reading, d.wireless, now) } else { t.note(reading, now) };
+            if let Some(delta) = fix {
                 let r = t.residual_ms.unwrap_or(0.0);
                 eprintln!("watermark: {} heard {r:+.1} ms off, offset {delta:+.2} ms", d.name);
                 apply_offset_delta(&shared, &socket, d.addr, d.offset_ms, delta);
@@ -415,6 +432,39 @@ mod tests {
         assert_eq!(t.observe(Some((1.3, 20.0)), false, t1 + 2 * s), None);
         t.observe(None, false, t1 + 3 * s);
         assert!(t.recent.is_empty());
+    }
+
+    /// After calibration every speaker is heard together, `max` behind
+    /// schedule. Simulate 20 minutes of readings: counted from that target
+    /// the group stays put; counted from 0 (the old behaviour) each device
+    /// walks toward its own absolute latency at its own pace and limit, and
+    /// the group falls apart — what was heard on real devices.
+    #[test]
+    fn calibrated_group_stays_together() {
+        // (absolute latency beyond schedule ms, wireless): built-in
+        // speakers, an iPhone, a Bluetooth speaker.
+        let devs = [(4.0, false), (22.0, false), (140.0, true)];
+        let max = devs.iter().map(|d| d.0).fold(f64::MIN, f64::max);
+        let spread_after = |target: f64| -> f64 {
+            // Calibration: line everyone up with the slowest.
+            let mut offset: Vec<f64> = devs.iter().map(|d| max - d.0).collect();
+            let mut tracks: Vec<Track> = devs.iter().map(|_| Track::new("d")).collect();
+            let t0 = Instant::now();
+            for k in 0..400 {
+                let now = t0 + Duration::from_secs(3 * k);
+                for (i, &(lat, wireless)) in devs.iter().enumerate() {
+                    let heard = lat + offset[i];
+                    let r = heard - target + if k % 2 == 0 { 0.3 } else { -0.3 };
+                    if let Some(d) = tracks[i].observe(Some((r, 20.0)), wireless, now) {
+                        offset[i] += d;
+                    }
+                }
+            }
+            let heard: Vec<f64> = devs.iter().zip(&offset).map(|(d, o)| d.0 + o).collect();
+            heard.iter().cloned().fold(f64::MIN, f64::max) - heard.iter().cloned().fold(f64::MAX, f64::min)
+        };
+        assert!(spread_after(max) < 1.0, "calibrated target: {}", spread_after(max));
+        assert!(spread_after(0.0) > 50.0, "absolute target should tear the group apart: {}", spread_after(0.0));
     }
 
     #[test]
