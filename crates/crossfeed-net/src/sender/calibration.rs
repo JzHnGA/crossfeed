@@ -281,10 +281,34 @@ impl SenderHandle {
     /// microphone records, return the measured `(delay, spread)` in seconds,
     /// or why the clicks were not heard.
     fn measure_one(&self, dev: &CalibrationDevice, clicks: usize, lead_ns: i64, mic: Option<&str>) -> Result<Round, Error> {
-        use crossfeed_core::calibrate;
-        let rate = self.shared.rate;
-        let channels = self.shared.channels as usize;
-        let (offset_ns, adaptive_ns) = match dev.addr {
+        // A device that adds network headroom mid-round re-seeks: the clicks
+        // after it land up to 300 ms later than the expectation computed at
+        // the start, and the round reads that much too late. Throw such a
+        // round away and measure again (at most twice more).
+        const HEADROOM_TOLERANCE_NS: i64 = 5_000_000;
+        let mut attempt = 0;
+        loop {
+            let before = self.device_timing(dev).1;
+            let r = self.measure_round(dev, clicks, lead_ns, mic)?;
+            let after = self.device_timing(dev).1;
+            if (after - before).abs() <= HEADROOM_TOLERANCE_NS || attempt == 2 {
+                return Ok(r);
+            }
+            attempt += 1;
+            let line = format!(
+                "calibration: {} — network headroom changed during the round ({:.0} → {:.0} ms); measuring again",
+                dev.name,
+                before as f64 / 1e6,
+                after as f64 / 1e6
+            );
+            eprintln!("{line}");
+            append_log(&line);
+        }
+    }
+
+    /// (trim, adaptive network headroom) of a device right now, ns.
+    fn device_timing(&self, dev: &CalibrationDevice) -> (i64, i64) {
+        match dev.addr {
             None => (
                 self.shared.local_offset_ns.load(Ordering::Relaxed),
                 self.shared
@@ -301,14 +325,25 @@ impl SenderHandle {
                     r.map(|r| r.adaptive_delay_ms as f64 * 1e6).unwrap_or(0.0) as i64,
                 )
             }
-        };
+        }
+    }
+
+    fn measure_round(&self, dev: &CalibrationDevice, clicks: usize, lead_ns: i64, mic: Option<&str>) -> Result<Round, Error> {
+        use crossfeed_core::calibrate;
+        let rate = self.shared.rate;
+        let channels = self.shared.channels as usize;
+        let (offset_ns, adaptive_ns) = self.device_timing(dev);
         let target_delay_ns = self.shared.target_delay_ns.load(Ordering::Relaxed);
 
         // Record long enough for the whole train to arrive: it is only
         // heard after the lead, the shared delay (raised for Bluetooth),
         // any positive trim, the receiver's adaptive network headroom and
         // up to a click interval of extra latency.
-        let scheduled_s = (lead_ns + target_delay_ns + offset_ns.max(0) + adaptive_ns.max(0)) as f64 / 1e9;
+        // Wireless speakers get a wake tone before (and under) the clicks:
+        // many mute their amplifier on digital silence and swallow lone
+        // clicks (see `calibrate::wake_click_train`).
+        let wake_s = if self.device_transport(dev).is_wireless() { calibrate::WAKE_LEAD_S } else { 0.0 };
+        let scheduled_s = (lead_ns + target_delay_ns + offset_ns.max(0) + adaptive_ns.max(0)) as f64 / 1e9 + wake_s;
         let mic_duration = Duration::from_secs_f64(scheduled_s + (clicks as f64 + 1.0) * calibrate::CLICK_INTERVAL_S + 0.5);
 
         // Schedule the train first, then start the microphone: the
@@ -318,7 +353,8 @@ impl SenderHandle {
         let (cal_tx, cal_rx) = capture_channel(rate, channels);
         let first_capture_ns = now_ns() + lead_ns;
         *self.shared.calibration_source.lock().unwrap() = Some((cal_rx, false));
-        let train: Vec<f32> = calibrate::click_train(rate, clicks)
+        let train = if wake_s > 0.0 { calibrate::wake_click_train(rate, clicks, wake_s) } else { calibrate::click_train(rate, clicks) };
+        let train: Vec<f32> = train
             .into_iter()
             .flat_map(|v| std::iter::repeat(v).take(channels))
             .collect();
@@ -348,7 +384,7 @@ impl SenderHandle {
         // microphone may run at a different rate than the engine, so
         // both the template and the expected position use its rate.
         let mic_rate = mic.sample_rate;
-        let expected_first_ns = first_capture_ns + target_delay_ns + offset_ns + adaptive_ns;
+        let expected_first_ns = first_capture_ns + (wake_s * 1e9) as i64 + target_delay_ns + offset_ns + adaptive_ns;
         let expected_first = (expected_first_ns - mic.start_ns) as f64 * mic_rate as f64 / 1e9;
         let template = calibrate::click_template(mic_rate);
         let found = calibrate::detect(&mic.samples, mic_rate, &template, expected_first, clicks);

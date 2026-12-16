@@ -67,6 +67,47 @@ pub fn click_train(rate: u32, n: usize) -> Vec<f32> {
     out
 }
 
+/// Wake tone for wireless speakers: [`WAKE_TONE_HZ`] at this amplitude
+/// (about -26 dBFS). Low and quiet, far below the chirp band, so it does
+/// not disturb detection.
+pub const WAKE_TONE_AMP: f64 = 0.05;
+pub const WAKE_TONE_HZ: f64 = 220.0;
+/// How long the wake tone plays before the first click.
+pub const WAKE_LEAD_S: f64 = 1.2;
+
+/// [`click_train`] for a wireless speaker: a quiet low tone fades in for
+/// `lead_s`, keeps sounding under the whole train and fades out after it.
+/// Many Bluetooth speakers mute their amplifier after a stretch of digital
+/// silence (between calibration rounds everything but the measured device
+/// is silent) and only unmute on sustained signal, so a lone 30 ms chirp is
+/// swallowed. The tone wakes the speaker first and keeps it awake between
+/// clicks. The first click starts `lead_s` into the result.
+pub fn wake_click_train(rate: u32, n: usize, lead_s: f64) -> Vec<f32> {
+    let lead = (lead_s * rate as f64) as usize;
+    let clicks = click_train(rate, n);
+    let tail = (0.2 * rate as f64) as usize;
+    let len = lead + clicks.len() + tail;
+    let fade_in = (0.3 * rate as f64) as usize;
+    let fade_out = tail;
+    let w = 2.0 * std::f64::consts::PI * WAKE_TONE_HZ / rate as f64;
+    let mut out: Vec<f32> = (0..len)
+        .map(|i| {
+            let g = if i < fade_in {
+                i as f64 / fade_in as f64
+            } else if i + fade_out >= len {
+                (len - 1 - i) as f64 / fade_out as f64
+            } else {
+                1.0
+            };
+            (WAKE_TONE_AMP * g * (w * i as f64).sin()) as f32
+        })
+        .collect();
+    for (o, c) in out[lead..].iter_mut().zip(clicks) {
+        *o += c;
+    }
+    out
+}
+
 /// Envelope of `signal` matched against `template` (normalised cross-correlation).
 fn envelope(signal: &[f32], template: &[f32]) -> Vec<f32> {
     let t = template.len();
@@ -283,6 +324,33 @@ mod tests {
 
     /// A speaker across the room: clicks at 2 % of full level (far below the
     /// old absolute threshold of 0.3) and late by a Bluetooth-like 380 ms.
+    /// The wake tone under a wireless train must not move or hide the clicks.
+    #[test]
+    fn detects_clicks_over_wake_tone() {
+        let rate = 48_000u32;
+        let n = 8;
+        let train = wake_click_train(rate, n, WAKE_LEAD_S);
+        let lead = (WAKE_LEAD_S * rate as f64) as usize;
+        // Quiet and late, as a Bluetooth speaker across the room.
+        let delay = (0.250 * rate as f64) as usize;
+        let start = (0.3 * rate as f64) as usize;
+        let mut mic = vec![0.0f32; start + delay + train.len() + rate as usize];
+        let mut seed = 5u64;
+        for v in mic.iter_mut() {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            *v = ((seed >> 33) as f32 / (1u64 << 31) as f32 - 1.0) * 0.002;
+        }
+        for (i, &s) in train.iter().enumerate() {
+            mic[start + delay + i] += s * 0.05;
+        }
+        let (d, _) = detect_delay(&mic, rate, &click_template(rate), (start + lead) as f64, n).unwrap();
+        let want = delay as f64 / rate as f64;
+        assert!((d - want).abs() < 2.0 / rate as f64, "got {d}, want {want}");
+        // The tone is there from the start and under the clicks.
+        assert!(train[lead / 2].abs() <= WAKE_TONE_AMP as f32 + 1e-6);
+        assert!(train[..lead / 2].iter().any(|v| v.abs() > 0.02));
+    }
+
     #[test]
     fn detects_quiet_late_bluetooth_click() {
         let rate = 48_000u32;
