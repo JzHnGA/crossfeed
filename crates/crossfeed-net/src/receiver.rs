@@ -320,7 +320,26 @@ pub fn start_receiver(opts: ReceiverOptions) -> Result<ReceiverHandle, Error> {
             let mut seqs = Vec::new();
             let (mut last_sub, mut last_report) = (Instant::now(), Instant::now());
             let mut last_tick = now_ns();
+            let mut last_probe = Instant::now();
             while !stop.load(Ordering::Relaxed) {
+                // During a calibration boost, log what this device actually
+                // handed its speaker every 100 ms: tells a round whose clicks
+                // never reached the output from one the speaker swallowed.
+                if last_probe.elapsed() >= Duration::from_millis(100) {
+                    last_probe = Instant::now();
+                    let (peak, callbacks) = lvl.take_output_peak();
+                    if sys.lock().unwrap().paused() {
+                        let st = net.lock().unwrap().stats();
+                        eprintln!(
+                            "cal-out {name} → {:?}: peak {:.0} dBFS, {callbacks} callbacks, {:?}, volume {:.2}{}",
+                            meta.lock().unwrap().name,
+                            20.0 * peak.max(1e-6).log10(),
+                            st.state,
+                            lvl.volume(),
+                            if lvl.muted() { " muted" } else { "" },
+                        );
+                    }
+                }
                 // Detect a local suspend: this loop wakes every 25 ms, so a
                 // multi-second gap means the machine slept. The clock fit is
                 // now off by the slept duration and the loss tracker's

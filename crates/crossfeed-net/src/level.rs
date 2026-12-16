@@ -4,7 +4,7 @@
 //! free atomics) and copies a mono mix into a ring buffer. The control side
 //! holds a [`Level`] and turns the ring into display bands on demand.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crossfeed_core::packet::Channel;
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,12 @@ struct Shared {
     channel: AtomicU8,
     /// Output matrix `[ll, lr, rl, rr]` as f32 bits (see [`matrix_for`]).
     mix: [AtomicU32; 4],
+    /// Peak |sample| handed to the device since the last
+    /// [`Level::take_output_peak`] (f32 bits; non-negative floats order
+    /// like their bits).
+    out_peak: AtomicU32,
+    /// Output callbacks so far.
+    callbacks: AtomicU64,
 }
 
 /// The fixed matrix of a channel choice (`Mix` keeps whatever was set).
@@ -47,7 +53,7 @@ pub struct LevelWriter {
 }
 
 pub fn level(sample_rate: u32, volume: f32, muted: bool, base: f32) -> (Arc<Level>, LevelWriter) {
-    let shared = Arc::new(Shared { volume: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()), muted: AtomicBool::new(muted), channel: AtomicU8::new(0), mix: [1.0f32, 0.0, 0.0, 1.0].map(|v| AtomicU32::new(v.to_bits())) });
+    let shared = Arc::new(Shared { volume: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()), muted: AtomicBool::new(muted), channel: AtomicU8::new(0), mix: [1.0f32, 0.0, 0.0, 1.0].map(|v| AtomicU32::new(v.to_bits())), out_peak: AtomicU32::new(0), callbacks: AtomicU64::new(0) });
     let (tx, rx) = RingBuffer::new(sample_rate as usize);
     (
         Arc::new(Level { shared: shared.clone(), rx: Mutex::new((rx, Analyzer::new(sample_rate))) }),
@@ -97,6 +103,12 @@ impl Level {
         self.shared.muted.load(Ordering::Relaxed)
     }
 
+    /// (Peak |sample| sent to the output device since the last call, output
+    /// callbacks so far): what actually left Crossfeed for the speaker.
+    pub fn take_output_peak(&self) -> (f32, u64) {
+        (f32::from_bits(self.shared.out_peak.swap(0, Ordering::Relaxed)), self.shared.callbacks.load(Ordering::Relaxed))
+    }
+
     pub fn bands(&self) -> Bands {
         let mut g = self.rx.lock().unwrap();
         let (rx, an) = &mut *g;
@@ -119,6 +131,7 @@ impl LevelWriter {
         let want: [f32; 4] = core::array::from_fn(|i| f32::from_bits(self.shared.mix[i].load(Ordering::Relaxed)));
         // ~10 ms glide at 48 kHz.
         const GLIDE: f32 = 1.0 / 480.0;
+        let mut peak = 0.0f32;
         for f in stereo.chunks_exact_mut(2) {
             let m = &mut self.cur;
             for (c, w) in m.iter_mut().zip(want) {
@@ -130,7 +143,12 @@ impl LevelWriter {
             let _ = self.tx.push(0.5 * (f[0] + f[1]));
             f[0] *= self.base;
             f[1] *= self.base;
+            peak = peak.max(f[0].abs()).max(f[1].abs());
         }
+        if peak.is_finite() {
+            self.shared.out_peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
+        }
+        self.shared.callbacks.fetch_add(1, Ordering::Relaxed);
     }
 }
 
