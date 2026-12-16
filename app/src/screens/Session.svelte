@@ -10,7 +10,7 @@
   import RelayLive from "../components/RelayLive.svelte";
   import VolumeControl from "../components/VolumeControl.svelte";
   import { session, simulate, isStale } from "../lib/session.svelte";
-  import { live, startPolling, stopPolling, setOffset as setLiveOffset, setVolume as setLiveVolume, allDevices, loadOutputs, setOutput, master, masterChange } from "../lib/live.svelte";
+  import { live, startPolling, stopPolling, setOffset as setLiveOffset, setVolume as setLiveVolume, deviceSlider, allDevices, loadOutputs, setOutput, master, masterChange } from "../lib/live.svelte";
   import { t, crumb } from "../lib/i18n.svelte";
   import { level, formatUs, SYNC_TOLERANCE_US } from "../lib/levels";
   import { fromSim, fromLive, type DeviceView } from "../lib/view";
@@ -264,7 +264,7 @@
 
     {#if isLive}
       <RelayLive />
-      {#if (status?.role ?? "idle") !== "idle"}
+      {#if status?.role === "sender"}
         <div class="field">
           <h3 class="label">{t("master.label")}</h3>
           <VolumeControl volume={master.value} muted={master.muted} onchange={masterChange} />
@@ -407,8 +407,8 @@
       {#if liveSel}
         <section class="block">
           <h3 class="label">{t("volume.label")}</h3>
-          <VolumeControl volume={liveSel.volume} muted={liveSel.muted} onchange={(v, m) => liveSel && setLiveVolume(liveSel.id, liveSel.name, v, m)} />
-          <p class="help">{isLocalSel ? t("volume.helpLocal") : liveSel.kind === "remote" ? t("volume.helpRemote") : t("volume.helpSelf")}</p>
+          <VolumeControl volume={deviceSlider(liveSel).volume} muted={deviceSlider(liveSel).muted} onchange={(v, m) => liveSel && setLiveVolume(liveSel.id, liveSel.name, v, m)} />
+          <p class="help">{status?.role === "sender" ? t("volume.helpTrim") : isLocalSel ? t("volume.helpLocal") : liveSel.kind === "remote" ? t("volume.helpRemote") : t("volume.helpSelf")}</p>
         </section>
       {/if}
 

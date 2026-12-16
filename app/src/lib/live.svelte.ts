@@ -1,6 +1,7 @@
 // Live session store: polls the backend, remembers per-device offset and volume.
 import { liveApi, inApp, NotInTauriError, type LiveDevice, type LivePeer, type LiveStatus } from "./api";
 import { applyShared, setKnownNames, setSharedRoster, setPublisher, sharedJson } from "./room.svelte";
+import { clamp01, levelDiffers, playLevel, trimFromLevel } from "./volume";
 
 export const live = $state({
   /** iOS cannot capture other apps' audio: receive only. */
@@ -29,6 +30,7 @@ const OFFSET_KEY = "crossfeed.offset.";
 const VOLUME_KEY = "crossfeed.volume.";
 const LAST_SENDER_KEY = "crossfeed.lastSender";
 const MASTER_KEY = "crossfeed.master";
+const RECV_VOLUME_KEY = "crossfeed.receiverVolume";
 const SEND_CODE_KEY = "crossfeed.sendCode";
 
 /**
@@ -111,7 +113,10 @@ function saveOffset(name: string, ms: number, output?: string | null) {
     }
   } catch {}
 }
+/** Bumped on every trim change so sliders that read the trims re-render. */
+const trimsRev = $state({ n: 0 });
 function saveVolume(name: string, volume: number, muted: boolean) {
+  trimsRev.n++;
   if (volume === 1 && !muted) localStorage.removeItem(VOLUME_KEY + name);
   else localStorage.setItem(VOLUME_KEY + name, `${volume},${muted ? 1 : 0}`);
 }
@@ -139,11 +144,12 @@ async function poll() {
   try {
     const s = await liveApi.status();
     overlayInFlight(s);
+    adoptDeviceChanges(s);
     live.status = s;
     if (s.role === "sender" && Date.now() - lastDelayEdit > 1500) delaySync.apply(s.baseDelayMs || s.targetDelayMs);
     const all = allDevices(s);
     // Re-apply each device's remembered trim the first time it shows up,
-    // and bring its volume to slider × master (a device that joins later
+    // and bring its volume to trim × master (a device that joins later
     // follows the master like the rest). Only the sender does this for the
     // volume: a receiver's own stored levels would race the sender's.
     for (const d of all) {
@@ -266,7 +272,7 @@ function maybeAutoJoin() {
       code: s.code as string,
       senderName: peer.name,
       offsetMs: savedOffset(me) ?? 0,
-      volume: effectiveVolume(me).volume,
+      volume: ownLevel(),
     }),
   ).then((ok) => {
     if (ok) return;
@@ -327,7 +333,7 @@ export function join() {
   const name = peer?.name ?? addr;
   return act(() => {
     rememberSender(name, addr, live.code);
-    return liveApi.startReceiver({ addr, code: live.code, senderName: name, offsetMs: savedOffset(me) ?? 0, volume: effectiveVolume(me).volume });
+    return liveApi.startReceiver({ addr, code: live.code, senderName: name, offsetMs: savedOffset(me) ?? 0, volume: ownLevel() });
   });
 }
 
@@ -379,27 +385,29 @@ export function setOffset(id: string, name: string, ms: number) {
   debounce("o" + id, () => liveApi.setOffset(id, ms).catch(fail));
 }
 
-// ── Volume: per-device × master ──
+// ── Volume: per-device trim × master ──
 // Every device's system volume is held at 100 % during a session and its
 // volume is Crossfeed's gain on the stream (which every output obeys, unlike
-// the OS volume of some Bluetooth speakers). A device plays at
-// slider × master : the
-// device's own slider (`base`, what it plays at with the master at 100 %)
-// sets its balance in the group, and the master raises or lowers all of
-// them together, keeping that balance. The device sliders show the actual
-// volume, so they follow the master; dragging one sets a new base relative
-// to the current master. Bases are remembered per device name. Muted if
-// either the master or the device is muted.
+// the OS volume of some Bluetooth speakers).
+//
+// On the sender each device has a trim: its own slider, which the user sets
+// so that every speaker sounds equally loud in the room (their real maximum
+// loudness differs). The device slider shows and sets that trim and does not
+// move with the master. The master scales every device together: a device
+// plays at trim × master, so the balance the trims set up holds at every
+// master level (see volume.ts: in dB the master adds the same amount to
+// every device). Trims are remembered per device name. A device that
+// changes its own level from its own screen gets its trim updated to match.
+// Muted if either the master or the device is muted.
+//
+// A receiver has no master of its own: its slider sets its actual level,
+// which the sender then adopts as that device's trim.
 export const master = $state({
   value: clamp01(Number(localStorage.getItem(MASTER_KEY) ?? "1") || 0),
   muted: localStorage.getItem(MASTER_KEY + ".muted") === "1",
 });
 
-function clamp01(x: number) {
-  return Math.min(1, Math.max(0, x));
-}
-
-/** A device's own level (master at 100 %), from storage; 1 if never set. */
+/** A device's trim (its level with the master at 100 %); 1 if never set. */
 function baseOf(name: string): number {
   return savedVolume(name)?.volume ?? 1;
 }
@@ -409,9 +417,24 @@ function ownMuted(name: string): boolean {
   return savedVolume(name)?.muted ?? false;
 }
 
-/** A device's actual volume right now: slider × master. */
+/** A device's actual volume right now: trim × master. */
 export function effectiveVolume(name: string): { volume: number; muted: boolean } {
-  return { volume: clamp01(baseOf(name) * master.value), muted: master.muted || ownMuted(name) };
+  return { volume: playLevel(baseOf(name), master.value), muted: master.muted || ownMuted(name) };
+}
+
+/** What a device's own slider shows: the trim on the sender, the actual level elsewhere. */
+export function deviceSlider(d: LiveDevice): { volume: number; muted: boolean } {
+  if (live.status?.role === "sender") {
+    void trimsRev.n;
+    return { volume: baseOf(d.name), muted: ownMuted(d.name) };
+  }
+  return { volume: d.volume, muted: d.muted };
+}
+
+/** A receiver's own level, kept apart from the sender's trims of the same name. */
+function ownLevel(): number {
+  const v = Number(localStorage.getItem(RECV_VOLUME_KEY));
+  return localStorage.getItem(RECV_VOLUME_KEY) === null || !Number.isFinite(v) ? 1 : clamp01(v);
 }
 
 /**
@@ -419,9 +442,12 @@ export function effectiveVolume(name: string): { volume: number; muted: boolean 
  * reports ~10×/s). Polls keep showing these so a slider doesn't jump back.
  */
 const inFlight = new Map<string, { volume: number; muted: boolean; until: number }>();
+/** Devices that have echoed the last level we sent (so a different report is their own change). */
+const confirmed = new Set<string>();
 
 function apply(id: string, volume: number, muted: boolean) {
   inFlight.set(id, { volume, muted, until: Date.now() + 2000 });
+  confirmed.delete(id);
   const d = find(id);
   if (d) {
     d.volume = volume;
@@ -437,6 +463,7 @@ function overlayInFlight(s: LiveStatus) {
     const f = inFlight.get(d.id);
     if (!f) continue;
     const echoed = Math.abs(f.volume - d.volume) < 0.005 && f.muted === d.muted;
+    if (echoed) confirmed.add(d.id);
     if (echoed || now > f.until) inFlight.delete(d.id);
     else {
       d.volume = f.volume;
@@ -445,14 +472,39 @@ function overlayInFlight(s: LiveStatus) {
   }
 }
 
-/** A device's own slider / mute button: `volume` is the actual level shown. */
-export function setVolume(id: string, name: string, volume: number, muted: boolean) {
-  const base = master.value > 0.02 ? clamp01(volume / master.value) : baseOf(name);
-  saveVolume(name, base, muted);
-  apply(id, clamp01(volume), muted || master.muted);
+/**
+ * Sender: a device that reports a level other than trim × master (after it
+ * had confirmed ours) was changed on that device itself. Take it as its new
+ * trim, so the next master change keeps it instead of overwriting it.
+ */
+function adoptDeviceChanges(s: LiveStatus) {
+  if (s.role !== "sender") return;
+  for (const d of allDevices(s)) {
+    if (!confirmed.has(d.id) || inFlight.has(d.id)) continue;
+    const e = effectiveVolume(d.name);
+    const mutedChanged = !master.muted && d.muted !== e.muted;
+    if (!levelDiffers(d.volume, e.volume) && !mutedChanged) continue;
+    const trim = d.muted ? baseOf(d.name) : trimFromLevel(d.volume, master.value, baseOf(d.name));
+    const muted = master.muted ? ownMuted(d.name) : d.muted;
+    if (Math.abs(trim - baseOf(d.name)) > 0.001 || muted !== ownMuted(d.name)) saveVolume(d.name, trim, muted);
+  }
 }
 
-/** Push every device to slider × master. */
+/** A device's own slider / mute button. On the sender `volume` is the trim. */
+export function setVolume(id: string, name: string, volume: number, muted: boolean) {
+  if (live.status?.role === "sender") {
+    const trim = clamp01(volume);
+    saveVolume(name, trim, muted);
+    apply(id, playLevel(trim, master.value), muted || master.muted);
+    return;
+  }
+  const level = clamp01(volume);
+  const d = find(id);
+  if (d?.kind === "self") localStorage.setItem(RECV_VOLUME_KEY, String(level));
+  apply(id, level, muted);
+}
+
+/** Push every device to trim × master. */
 function applyMaster() {
   for (const d of allDevices(live.status)) {
     const e = effectiveVolume(d.name);
