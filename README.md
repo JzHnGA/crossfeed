@@ -1,25 +1,26 @@
 <p align="center">
-  <img src="docs/images/icon.png" width="96" alt="Crossfeed icon">
-</p>
-
-<h1 align="center">Crossfeed</h1>
-
-<p align="center">
-  <b>多台设备，同一首歌，同步播放。</b><br>
-  <b>Many devices. One song. In sync.</b>
+  <img src="docs/images/banner.png" alt="Crossfeed — 多台设备，同一首歌，同步播放 / Many devices. One song. In sync." width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/JzHnGA/crossfeed/releases">下载 Download</a> ·
-  <a href="#快速上手--quick-start">快速上手 Quick start</a> ·
-  <a href="docs/how-it-works.md">工作原理 How it works</a> ·
-  <a href="#从源码构建--build-from-source">构建 Build</a> ·
-  <a href="LICENSE">MIT License</a>
+  <a href="https://github.com/JzHnGA/crossfeed/releases/latest"><img src="https://img.shields.io/github/v/release/JzHnGA/crossfeed?style=for-the-badge&color=FFCB00&labelColor=141414&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20iOS-4FBFFB?style=for-the-badge&labelColor=141414&logo=apple&logoColor=white" alt="macOS, Windows, iOS">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-aad545?style=for-the-badge&labelColor=141414" alt="MIT license"></a>
+  <br>
+  <img src="https://img.shields.io/badge/Rust-141414?style=flat-square&logo=rust&logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/Tauri%202-141414?style=flat-square&logo=tauri&logoColor=FFC131" alt="Tauri 2">
+  <img src="https://img.shields.io/badge/Svelte%205-141414?style=flat-square&logo=svelte&logoColor=FF3E00" alt="Svelte 5">
+  <img src="https://img.shields.io/badge/sync-%C2%B1100%20%C2%B5s-c43df8?style=flat-square&labelColor=141414" alt="Sync tolerance ±100 µs">
 </p>
 
 <p align="center">
-  <img src="docs/images/app-session-en.png" alt="Crossfeed sending to five devices, all in sync" width="900">
+  <a href="https://github.com/JzHnGA/crossfeed/releases"><b>⬇️ 下载 Download</b></a> &nbsp;·&nbsp;
+  <a href="#-快速上手--quick-start"><b>🚀 快速上手 Quick start</b></a> &nbsp;·&nbsp;
+  <a href="docs/how-it-works.md"><b>🔬 工作原理 How it works</b></a> &nbsp;·&nbsp;
+  <a href="#-从源码构建--build-from-source"><b>🛠️ 构建 Build</b></a>
 </p>
+
+<br>
 
 把一台电脑正在播放的声音，实时送到家里的其他电脑、iPad、iPhone 和音箱上，让它们像一套音响一样**严丝合缝地同时发声**。不需要专门的硬件，也不需要账号或云服务，所有数据都只在你的局域网里加密传输。
 
@@ -28,7 +29,18 @@ computer, iPad, iPhone and speaker in the house, **sample-aligned**, so they
 sound like one system. No special hardware, no account, no cloud: audio stays
 on your local network, encrypted.
 
-## 亮点 · Highlights
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Crossfeed live session: six devices in sync, then switching to room surround" width="100%">
+</p>
+
+## ✨ 亮点 · Highlights
+
+<p align="center">
+  <img src="docs/images/features.png" alt="微秒级同步 · 系统声音都能送 · 蓝牙/AirPlay/有线 · 麦克风校准 · 空间环绕 · 视频口型同步 · 配对码加密 · 中英双语" width="100%">
+</p>
+
+<details>
+<summary>文字版 · Text version</summary>
 
 | | 中文 | English |
 |---|---|---|
@@ -36,16 +48,33 @@ on your local network, encrypted.
 | 🔊 | **任何声音都能送**：音乐、视频、游戏、网页，系统里播放什么就送什么 | **Any audio**: music, video, games, the browser: whatever the system plays |
 | 📶 | **蓝牙、AirPlay、有线音箱都行**：自动拉长共享延迟，照顾最慢的那台设备 | **Bluetooth, AirPlay and wired speakers**: the shared delay grows to cover the slowest device |
 | 🎙️ | **麦克风一键校准**：测出每台音箱真实的声学延迟并自动补偿 | **One-tap mic calibration** measures each speaker's real acoustic delay and corrects it |
-| 🧭 | **空间环绕**：把设备拖到它们在房间里的实际位置，自动分配左右声道 | **Room surround**: drag devices to where they really are and each gets the right channel |
+| 🧭 | **空间环绕**：把设备拖到它们在房间里的实际位置，自动分配声道 | **Room surround**: drag devices to where they really are and each gets the right channel |
 | 🎬 | **视频口型同步**（macOS）：播放器会自动把画面推迟同样的时间 | **Lip sync for video** (macOS): players hold the picture back by the same delay |
 | 🔐 | **6 位配对码 + 端到端加密**（SPAKE2 + ChaCha20-Poly1305） | **6-digit pairing code + end-to-end encryption** (SPAKE2 + ChaCha20-Poly1305) |
 | 🌏 | **中英双语界面**，浅色 / 深色主题 | **Chinese and English UI**, light and dark themes |
 
-<p align="center">
-  <img src="docs/images/app-room-surround-zh.png" alt="空间环绕模式：按设备在房间里的位置分配声道" width="900">
-</p>
+</details>
 
-## 支持的设备 · Supported devices
+## 📸 截图 · Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/app-session-en.png" alt="Sender view: five receivers in sync"></td>
+    <td width="50%"><img src="docs/images/app-room-surround-zh.png" alt="空间环绕：按设备位置分配声道"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>发送端 · Sender</b>：拓扑、每台设备的同步误差与频谱 · topology, per-device sync error and spectrum</sub></td>
+    <td align="center"><sub><b>空间环绕 · Room surround</b>：深色主题 + 中文界面 · dark theme, Chinese UI</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/ios-receiver-zh.png" alt="iPhone 接收端：房间、设备、连接"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub><b>iPhone 接收端 · iPhone receiver</b>：房间 / 设备 / 连接 · Room / Devices / Connect</sub></td>
+  </tr>
+</table>
+
+## 💻 支持的设备 · Supported devices
 
 | 平台 Platform | 发送 Send | 接收 Receive | 备注 Notes |
 |---|:---:|:---:|---|
@@ -60,11 +89,7 @@ speakers or headphones, and one computer can drive several outputs at once
 (say, its built-in speakers plus a Bluetooth speaker), each kept in sync as a
 device of its own.
 
-<p align="center">
-  <img src="docs/images/ios-receiver-zh.png" alt="iPhone 接收端：房间、设备、连接三个标签页" width="760">
-</p>
-
-## 快速上手 · Quick start
+## 🚀 快速上手 · Quick start
 
 1. **安装** · **Install.** 从 [Releases](https://github.com/JzHnGA/crossfeed/releases) 下载 macOS 的 `.dmg` 或 Windows 的 `-setup.exe`，装在每台电脑上。
    Download the macOS `.dmg` or the Windows `-setup.exe` from
@@ -86,7 +111,7 @@ device of its own.
 iPhone / iPad 目前没有上架 App Store，需要用 Xcode 自己构建安装，见下文。
 iPhone and iPad are not on the App Store yet; build and install with Xcode as described below.
 
-## 它是怎么做到同步的 · How sync works
+## 🔬 它是怎么做到同步的 · How sync works
 
 一句话版本：所有设备先对齐同一个时钟，然后约定"这一段声音在 *T* 时刻从扬声器里出来"，每台设备再不断微调自己的播放速度，准时把它送出去。
 
@@ -94,16 +119,9 @@ The short version: every device agrees on one clock, every packet of audio
 says *when* it should leave the speaker, and each device keeps nudging its
 playback rate so it hits that moment exactly.
 
-```
- 发送端 Sender                                   接收端 Receivers
-┌──────────────────────┐   UDP · encrypted   ┌───────────────────────────┐
-│ 捕获系统音频          │ ──────────────────▶ │ 时钟同步  clock sync       │
-│ capture system audio │   5 ms packets,      │ 抖动缓冲  jitter buffer    │
-│ 打时间戳 timestamp    │   capture time +     │ 调度器    scheduler        │──▶ 🔊
-│ 本机也同步播放 🔊      │   stream position    │ (≤1000 ppm sinc resample) │
-└──────────────────────┘ ◀────────────────── └───────────────────────────┘
-                           clock pings ~40/s, NACKs for lost packets
-```
+<p align="center">
+  <img src="docs/images/how-it-works.png" alt="Capture → shared clock → scheduled playback → correction" width="100%">
+</p>
 
 1. **共享时钟 · Shared clock** — 接收端每秒和发送端交换约 40 次时间戳，过滤掉 Wi-Fi 排队造成的延迟，拟合出时钟偏移和漂移。
    Receivers exchange timestamps with the sender ~40×/s, reject Wi-Fi queueing, and fit offset and drift.
@@ -130,7 +148,7 @@ Full details, measurements and CLI usage: **[docs/how-it-works.md](docs/how-it-w
 > 作为参考，声音在空气中走 1 米大约需要 2900 µs。
 > For scale, sound takes about 2,900 µs to travel one metre through air.
 
-## 从源码构建 · Build from source
+## 🛠️ 从源码构建 · Build from source
 
 需要 · Requires: **Rust 1.80+**, **Node 20+**；macOS / iOS 还需要 **Xcode**。
 
@@ -166,7 +184,7 @@ cargo run --release -p crossfeed-cli -- sim  # 跑一次同步模拟 · run the 
 cargo run --release -p crossfeed-cli -- doctor   # 检查本机能否发送 · can this machine send?
 ```
 
-## 项目结构 · Project layout
+## 📁 项目结构 · Project layout
 
 ```
 crates/crossfeed-core   同步引擎（无 I/O）· sync engine (no I/O): clock sync, wire format,
@@ -180,7 +198,7 @@ hal/                    macOS 虚拟输出设备 · virtual output device (Audio
 docs/                   设计与技术文档 · design and technical notes
 ```
 
-## 现状与已知限制 · Status and known limits
+## 🚧 现状与已知限制 · Status and known limits
 
 Crossfeed 是一个仍在积极开发中的个人项目。
 Crossfeed is a personal project under active development.
@@ -193,6 +211,6 @@ Crossfeed is a personal project under active development.
 欢迎提 [Issue](https://github.com/JzHnGA/crossfeed/issues) 反馈问题或建议。
 Bug reports and ideas are welcome in [Issues](https://github.com/JzHnGA/crossfeed/issues).
 
-## 许可证 · License
+## 📄 许可证 · License
 
 [MIT](LICENSE) © 2026 JzHnGA
