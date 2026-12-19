@@ -13,7 +13,8 @@
   <a href="https://github.com/JzHnGA/crossfeed/releases">下载 Download</a> ·
   <a href="#快速上手--quick-start">快速上手 Quick start</a> ·
   <a href="docs/how-it-works.md">工作原理 How it works</a> ·
-  <a href="#从源码构建--build-from-source">构建 Build</a>
+  <a href="#从源码构建--build-from-source">构建 Build</a> ·
+  <a href="LICENSE">MIT License</a>
 </p>
 
 <p align="center">
@@ -194,5 +195,4 @@ Bug reports and ideas are welcome in [Issues](https://github.com/JzHnGA/crossfee
 
 ## 许可证 · License
 
-尚未选定许可证。在添加之前，本仓库的代码保留所有权利。
-No license has been chosen yet; until one is added, all rights are reserved.
+[MIT](LICENSE) © 2026 JzHnGA
